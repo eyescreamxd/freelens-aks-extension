@@ -206,11 +206,21 @@ freelens-k8s-proxy ──exec──► helper.js ──IPC──► HelperServer
   организации); имя файла — хеш ARM resource ID (имена кластеров повторяются между
   resource group). Читаемые имена тенанта, подписки и кластера — в метках каталога.
   Файлы плагина не попадают в `~/.kube` и в каталог синхронизации kubeconfig Freelens.
-- Меню «Settings» у сущности хост добавляет только при `metadata.source` пустом или
-  `"local"` (`common/catalog-entities/kubernetes-cluster.ts`, `onContextMenuOpen`).
-  Исполнитель выбирает: `source: "local"` с меткой `azure-aks`, или свой source и
-  собственный пункт меню, открывающий `/entity/<id>/settings`. Настройки кластера
-  (метрики и т. п.) должны оставаться доступны.
+- *(решение пользователя)* `metadata.source = "azure-aks"`. Следствия по коду хоста:
+  - пункт «Settings» хост добавляет только для `source` пустого или `"local"`
+    (`common/catalog-entities/kubernetes-cluster.ts`), поэтому плагин добавляет свой пункт
+    «Settings» через `Renderer.Catalog.catalogCategories.getForGroupKind("entity.k8slens.dev",
+    "KubernetesCluster").on("contextMenuOpen", …)` только для своих сущностей; он открывает
+    `/entity/<id>/settings`. Обработчик снимается в `onDeactivate`;
+  - на странице настроек работают вкладки хоста Metrics, Namespace, Node Shell, Proxy,
+    Terminal; вкладки General (имя, иконка, цвет) нет — имя приходит из Azure;
+  - плагин регистрирует вкладку «Azure» через `entitySettings` с `source: "azure-aks"`:
+    тенант, подписка, RG, регион, режим Entra/admin, public/private FQDN,
+    «Обновить конфиг кластера», «Сбросить admin-креды»;
+  - пункта «Remove» хоста нет (он только для `local`) — составом списка управляет Azure.
+  - Отвергнуто: `source: "local"` (хостовый «Remove» правит kubeconfig и удаляет запись,
+    плагин возвращает кластер при обновлении; нельзя отличить в колонке Source) и PR во
+    Freelens (выйдет только с релизом; можно сделать позже дополнительно).
 
 ### 6.5 Помощник и брокер кредов
 
@@ -256,7 +266,8 @@ freelens-k8s-proxy ──exec──► helper.js ──IPC──► HelperServer
   `azure-tenant`, `azure-subscription`, `azure-resource-group`, `azure-region`,
   `aks-auth: entra|entra-azure-rbac|admin`, `aks-private`, `aks-power-state`.
   Источник сущности `azure-aks`.
-- В меню сущности кластера: «Режим: Entra / admin» (если доступны оба), «Сбросить admin-креды».
+- В меню сущности кластера: «Settings» (свой, см. п. 6.4), «Сбросить admin-креды».
+  Переключатели режима и FQDN — во вкладке «Azure» страницы настроек.
 - Настройки плагина: client ID (по умолчанию Azure CLI), параллелизм обновления.
 
 ### 6.7 Ошибки и безопасность
