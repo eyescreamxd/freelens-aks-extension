@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -358,6 +358,75 @@ describe("HelperServer robustness", () => {
     } finally {
       child.kill("SIGKILL");
     }
+  });
+});
+
+describe("HelperServer watchdog directory check", () => {
+  it("does not listen again when the endpoint directory is unsafe", async () => {
+    const onError = vi.fn();
+    const onListen = vi.fn();
+    const prepareDir = vi.fn(async () => "unsafe" as const);
+    const { server, endpoint } = makeServer({ watchdogMs: 30, onError, onListen, prepareDir });
+    await server.start();
+    if (posix) rmSync(endpoint);
+    else (server as unknown as { server?: net.Server }).server?.close();
+    await new Promise((r) => setTimeout(r, 200));
+    if (!posix) {
+      // Windows has no watchdog; drive one check by hand.
+      (server as unknown as { server?: net.Server }).server = undefined;
+      await (server as unknown as { checkSocketFile(): Promise<void> }).checkSocketFile();
+    }
+    expect(prepareDir).toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: "Endpoint directory is unsafe" }));
+    expect(onListen).not.toHaveBeenCalled();
+    await expect(ask(endpoint, "x\n")).rejects.toThrow();
+  });
+
+  it("reports a prepareDir failure through onError", async () => {
+    const onError = vi.fn();
+    const prepareDir = vi.fn(async () => {
+      throw new Error("EACCES");
+    });
+    const { server } = makeServer({ onError, prepareDir });
+    await server.start();
+    (server as unknown as { server?: net.Server }).server?.close();
+    (server as unknown as { server?: net.Server }).server = undefined;
+    await (server as unknown as { checkSocketFile(): Promise<void> }).checkSocketFile();
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: "EACCES" }));
+  });
+
+  it.skipIf(!posix)("recreates a removed endpoint directory with mode 0700 and answers again", async () => {
+    const onListen = vi.fn();
+    const uid = process.getuid?.() ?? 0;
+    const { server, endpoint } = makeServer({
+      watchdogMs: 30,
+      onListen,
+      prepareDir: (dir) => prepareEndpointDir(dir, uid),
+    });
+    await server.start();
+    rmSync(join(endpoint, ".."), { recursive: true, force: true });
+    await new Promise((r) => setTimeout(r, 300));
+    expect(onListen).toHaveBeenCalled();
+    expect(statSync(join(endpoint, "..")).mode & 0o777).toBe(0o700);
+    expect(await call(endpoint, NONCE, "known")).toMatchObject({ ok: true });
+  });
+
+  it.skipIf(!posix)("does not listen in a directory replaced by one with mode 0777", async () => {
+    const onError = vi.fn();
+    const uid = process.getuid?.() ?? 0;
+    const { server, endpoint } = makeServer({
+      watchdogMs: 30,
+      onError,
+      prepareDir: (dir) => prepareEndpointDir(dir, uid),
+    });
+    await server.start();
+    const dir = join(endpoint, "..");
+    rmSync(dir, { recursive: true, force: true });
+    mkdirSync(dir);
+    chmodSync(dir, 0o777);
+    await new Promise((r) => setTimeout(r, 200));
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: "Endpoint directory is unsafe" }));
+    expect(existsSync(endpoint)).toBe(false);
   });
 });
 

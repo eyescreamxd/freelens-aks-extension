@@ -57,6 +57,11 @@ export interface HelperServerDeps {
   onError?: (error: unknown) => void;
   /** Called when the watchdog listened again, after a vanished socket file or an earlier failure. */
   onListen?: () => void;
+  /**
+   * POSIX: recreates and checks the endpoint directory before the watchdog listens again, as at activation. A temp
+   * cleaner may have removed it, or something else may sit at its path now.
+   */
+  prepareDir?: (dir: string) => Promise<"ok" | "unsafe">;
 }
 
 function nonceMatches(expected: string, given: string): boolean {
@@ -187,6 +192,11 @@ export class HelperServer {
     }
     if (this.stopped) return;
     try {
+      const { prepareDir } = this.deps;
+      if (prepareDir && (await prepareDir(path.dirname(this.deps.endpoint))) === "unsafe") {
+        throw new Error("Endpoint directory is unsafe");
+      }
+      if (this.stopped) return;
       await this.listen();
       if (this.server) this.report(() => this.deps.onListen?.());
     } catch (error) {

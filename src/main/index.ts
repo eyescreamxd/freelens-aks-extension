@@ -242,12 +242,13 @@ export default class AksMain extends Main.LensExtension {
         controller.update({ helper: await prepareHelper(helperPath) });
 
         let reassigned = false;
+        const uid = process.getuid?.();
         try {
           const opened = await openEndpoint({
             platform: process.platform,
             base:
               process.platform === "linux" && process.env.XDG_RUNTIME_DIR ? process.env.XDG_RUNTIME_DIR : os.tmpdir(),
-            uid: process.getuid?.(),
+            uid,
             getId: () => store.endpointId,
             setId: (id) => store.setEndpointId(id),
             newId: () => randomBytes(8).toString("hex"),
@@ -258,6 +259,8 @@ export default class AksMain extends Main.LensExtension {
                 getNonce: () => nonce,
                 resolve: (key) => broker.resolve(key),
                 isKnown: (key) => Object.hasOwn(store.clusters, key),
+                prepareDir:
+                  process.platform === "win32" || uid === undefined ? undefined : (dir) => prepareEndpointDir(dir, uid),
                 onError: () => controller.update({ endpoint: "failed", error: REOPEN_FAILED }),
                 // Clears only the error the watchdog itself reported, not a refresh error shown meanwhile.
                 onListen: () =>
