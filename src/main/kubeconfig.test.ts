@@ -1,0 +1,162 @@
+import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { parse } from "yaml";
+import { buildExecKubeconfig, KubeconfigWriter, parseAksKubeconfig } from "./kubeconfig";
+
+const b64 = (s: string): string => Buffer.from(s, "utf8").toString("base64");
+
+const CERT = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
+const KEY = "-----BEGIN PRIVATE KEY-----\nBBBB\n-----END PRIVATE KEY-----\n";
+const CA = b64("-----BEGIN CERTIFICATE-----\nCCCC\n-----END CERTIFICATE-----\n");
+
+function fixture(opts: { token?: string; server?: string | null; withCerts?: boolean } = {}): string {
+  const cluster: Record<string, string> = { "certificate-authority-data": CA };
+  if (opts.server !== null) cluster.server = opts.server ?? "https://demo-dns-0000.hcp.westeurope.azmk8s.io:443";
+  const user: Record<string, string> = {};
+  if (opts.withCerts !== false) {
+    user["client-certificate-data"] = b64(CERT);
+    user["client-key-data"] = b64(KEY);
+  }
+  if (opts.token) user.token = opts.token;
+  const doc = {
+    apiVersion: "v1",
+    kind: "Config",
+    clusters: [{ name: "demo", cluster }],
+    contexts: [{ name: "demo-admin", context: { cluster: "demo", user: "clusterAdmin_rg_demo" } }],
+    "current-context": "demo-admin",
+    users: [{ name: "clusterAdmin_rg_demo", user }],
+  };
+  return b64(JSON.stringify(doc));
+}
+
+describe("parseAksKubeconfig", () => {
+  it("extracts endpoint and decodes PEM secrets", () => {
+    const { endpoint, secret } = parseAksKubeconfig(fixture({ token: "tok-123" }));
+    expect(endpoint.server).toBe("https://demo-dns-0000.hcp.westeurope.azmk8s.io:443");
+    expect(endpoint.certificateAuthorityData).toBe(CA);
+    expect(secret.clientKeyData?.startsWith("-----BEGIN")).toBe(true);
+    expect(secret.clientKeyData).toBe(KEY);
+    expect(secret.clientCertificateData).toBe(CERT);
+    expect(secret.token).toBe("tok-123");
+  });
+
+  it("allows missing certificates and token", () => {
+    const { secret } = parseAksKubeconfig(fixture({ withCerts: false }));
+    expect(secret).toEqual({});
+  });
+
+  it("throws without leaking input when the server is missing", () => {
+    const input = fixture({ server: null, token: "tok-secret-xyz" });
+    let message = "";
+    try {
+      parseAksKubeconfig(input);
+    } catch (e) {
+      message = (e as Error).message;
+    }
+    expect(message).not.toBe("");
+    expect(message).not.toContain("tok-secret-xyz");
+    expect(message).not.toContain(input);
+    expect(message).not.toContain("BBBB");
+  });
+
+  it("throws when there are no clusters", () => {
+    expect(() => parseAksKubeconfig(b64("apiVersion: v1\nclusters: []\n"))).toThrow();
+  });
+});
+
+describe("buildExecKubeconfig", () => {
+  const ep = { server: "https://example.invalid:443", certificateAuthorityData: CA };
+  const target = {
+    execPath: "/opt/Freelens/freelens",
+    helperPath: "/ext/bin/helper.js",
+    endpoint: "/tmp/s.sock",
+    nonce: "n0nce",
+  };
+
+  it("builds a secret-free exec kubeconfig", () => {
+    const text = buildExecKubeconfig("abc123", ep, target);
+    const doc = parse(text);
+    expect(doc.clusters[0].name).toBe("abc123");
+    expect(doc.clusters[0].cluster.server).toBe(ep.server);
+    expect(doc.clusters[0].cluster["certificate-authority-data"]).toBe(CA);
+    expect(doc.contexts[0].name).toBe("abc123");
+    expect(doc.contexts[0].context).toEqual({ cluster: "abc123", user: "abc123" });
+    expect(doc.users[0].name).toBe("abc123");
+    expect(doc["current-context"]).toBe("abc123");
+    const exec = doc.users[0].user.exec;
+    expect(exec.apiVersion).toBe("client.authentication.k8s.io/v1");
+    expect(exec.command).toBe(target.execPath);
+    expect(exec.args).toEqual([target.helperPath, "--cluster", "abc123"]);
+    expect(exec.interactiveMode).toBe("Never");
+    expect(exec.provideClusterInfo).toBe(false);
+    expect(exec.env).toEqual([
+      { name: "ELECTRON_RUN_AS_NODE", value: "1" },
+      { name: "NODE_OPTIONS", value: "" },
+      { name: "FREELENS_AKS_ENDPOINT", value: target.endpoint },
+      { name: "FREELENS_AKS_NONCE", value: target.nonce },
+    ]);
+    expect(text).not.toContain("client-key-data");
+    expect(text).not.toContain("client-certificate-data");
+    expect(text).not.toContain("token:");
+  });
+
+  it("omits certificate-authority-data when CA is empty", () => {
+    const doc = parse(buildExecKubeconfig("k", { ...ep, certificateAuthorityData: "" }, target));
+    expect("certificate-authority-data" in doc.clusters[0].cluster).toBe(false);
+  });
+});
+
+describe("KubeconfigWriter", () => {
+  let root: string;
+  let writer: KubeconfigWriter;
+  beforeEach(async () => {
+    root = join(await mkdtemp(join(tmpdir(), "kc-")), "kubeconfigs");
+    writer = new KubeconfigWriter(root);
+  });
+  afterEach(async () => {
+    await rm(join(root, ".."), { recursive: true, force: true });
+  });
+
+  it("writes, then skips identical content", async () => {
+    const first = await writer.write("t1", "k1", "a: 1\n");
+    expect(first).toEqual({ path: join(root, "t1", "k1.yaml"), changed: true });
+    expect(writer.pathFor("t1", "k1")).toBe(first.path);
+    const before = (await stat(first.path)).mtimeMs;
+    await new Promise((r) => setTimeout(r, 20));
+    const second = await writer.write("t1", "k1", "a: 1\n");
+    expect(second.changed).toBe(false);
+    expect((await stat(first.path)).mtimeMs).toBe(before);
+    const third = await writer.write("t1", "k1", "a: 2\n");
+    expect(third.changed).toBe(true);
+    expect(await readdir(join(root, "t1"))).toEqual(["k1.yaml"]);
+  });
+
+  it.skipIf(process.platform === "win32")("uses restrictive modes", async () => {
+    const { path } = await writer.write("t1", "k1", "a: 1\n");
+    expect((await stat(path)).mode & 0o777).toBe(0o600);
+    expect((await stat(join(root, "t1"))).mode & 0o777).toBe(0o700);
+  });
+
+  it("remove tolerates a missing file", async () => {
+    await expect(writer.remove("t1", "nope")).resolves.toBeUndefined();
+    await writer.write("t1", "k1", "a: 1\n");
+    await writer.remove("t1", "k1");
+    expect(await writer.listKeys()).toEqual([]);
+  });
+
+  it("listKeys returns written pairs only", async () => {
+    expect(await writer.listKeys()).toEqual([]);
+    await writer.write("t1", "k1", "a\n");
+    await writer.write("t2", "k2", "b\n");
+    await mkdir(join(root, "t1"), { recursive: true });
+    await writeFile(join(root, "t1", "k1.yaml.tmp-abc"), "x");
+    await writeFile(join(root, "t1", "notes.txt"), "x");
+    const keys = await writer.listKeys();
+    expect(keys.sort((a, b) => a.tenantId.localeCompare(b.tenantId))).toEqual([
+      { tenantId: "t1", clusterKey: "k1" },
+      { tenantId: "t2", clusterKey: "k2" },
+    ]);
+  });
+});
