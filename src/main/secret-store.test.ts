@@ -1,0 +1,144 @@
+import { describe, expect, it } from "vitest";
+import { CHUNK_BYTES, SecretStore } from "./secret-store";
+
+const KEY_RE = /^[A-Za-z0-9._-]{1,128}$/;
+const MAX_VALUE_BYTES = 65536;
+
+function createFake() {
+  const data = new Map<string, string>();
+  const calls: string[] = [];
+  const creds = {
+    async isAvailable() {
+      return true;
+    },
+    async get(key: string) {
+      return data.get(key);
+    },
+    async set(key: string, value: string) {
+      if (!KEY_RE.test(key)) throw new TypeError("invalid key");
+      if (typeof value !== "string" || Buffer.byteLength(value, "utf8") > MAX_VALUE_BYTES) {
+        throw new TypeError("invalid value");
+      }
+      calls.push(`set:${key}`);
+      // Yield so that unserialized operations would interleave.
+      await Promise.resolve();
+      data.set(key, value);
+    },
+    async delete(key: string) {
+      calls.push(`delete:${key}`);
+      await Promise.resolve();
+      data.delete(key);
+    },
+    async keys() {
+      return [...data.keys()].sort();
+    },
+  };
+  return { creds, data, calls };
+}
+
+describe("SecretStore MSAL cache", () => {
+  it("round-trips a 3-chunk cache and trims stale tail chunks", async () => {
+    const { creds, data } = createFake();
+    const store = new SecretStore(creds);
+    const big = "a".repeat(150_000);
+    await store.writeMsalCache(big);
+    expect(data.get("msal.cache.count")).toBe("3");
+    expect(await store.readMsalCache()).toBe(big);
+
+    await store.writeMsalCache("0123456789");
+    expect(data.get("msal.cache.count")).toBe("1");
+    expect(data.has("msal.cache.1")).toBe(false);
+    expect(data.has("msal.cache.2")).toBe(false);
+    expect(await store.readMsalCache()).toBe("0123456789");
+  });
+
+  it("chunks multibyte text by bytes without cutting code points", async () => {
+    const { creds, data } = createFake();
+    const store = new SecretStore(creds);
+    const text = "Привет😀".repeat(21_000);
+    expect(text.length).toBeGreaterThan(100_000);
+    await store.writeMsalCache(text);
+    const count = Number(data.get("msal.cache.count"));
+    expect(count).toBeGreaterThan(1);
+    for (let i = 0; i < count; i++) {
+      expect(Buffer.byteLength(data.get(`msal.cache.${i}`) as string, "utf8")).toBeLessThanOrEqual(CHUNK_BYTES);
+    }
+    expect(await store.readMsalCache()).toBe(text);
+  });
+
+  it("serializes overlapping writes", async () => {
+    const { creds, data } = createFake();
+    const store = new SecretStore(creds);
+    const a = "A".repeat(130_000);
+    const b = "B".repeat(70_000);
+    const p1 = store.writeMsalCache(a);
+    const p2 = store.writeMsalCache(b);
+    await Promise.all([p1, p2]);
+    expect(await store.readMsalCache()).toBe(b);
+    expect(data.get("msal.cache.count")).toBe("2");
+    expect(data.has("msal.cache.2")).toBe(false);
+  });
+
+  it("writes chunks, then count, then deletes the tail", async () => {
+    const { creds, calls } = createFake();
+    const store = new SecretStore(creds);
+    await store.writeMsalCache("a".repeat(150_000));
+    calls.length = 0;
+    await store.writeMsalCache("a".repeat(70_000));
+    expect(calls).toEqual(["set:msal.cache.0", "set:msal.cache.1", "set:msal.cache.count", "delete:msal.cache.2"]);
+  });
+
+  it("returns undefined when a chunk is missing or count is invalid", async () => {
+    const { creds, data } = createFake();
+    const store = new SecretStore(creds);
+    await store.writeMsalCache("a".repeat(150_000));
+    data.delete("msal.cache.1");
+    expect(await store.readMsalCache()).toBeUndefined();
+    data.set("msal.cache.count", "garbage");
+    expect(await store.readMsalCache()).toBeUndefined();
+    data.delete("msal.cache.count");
+    expect(await store.readMsalCache()).toBeUndefined();
+  });
+});
+
+describe("SecretStore nonce, admin, clearAll", () => {
+  it("keeps the nonce stable and rotates it", async () => {
+    const { creds } = createFake();
+    const store = new SecretStore(creds);
+    const n1 = await store.getOrCreateNonce();
+    expect(n1).toMatch(/^[0-9a-f]{64}$/);
+    expect(await store.getOrCreateNonce()).toBe(n1);
+    const n2 = await store.rotateNonce();
+    expect(n2).toMatch(/^[0-9a-f]{64}$/);
+    expect(n2).not.toBe(n1);
+    expect(await store.getOrCreateNonce()).toBe(n2);
+  });
+
+  it("round-trips admin secrets under admin.<clusterKey>", async () => {
+    const { creds, data } = createFake();
+    const store = new SecretStore(creds);
+    const secret = { clientCertificateData: "CERT", clientKeyData: "KEY" };
+    await store.setAdmin("abc123", secret);
+    expect(data.has("admin.abc123")).toBe(true);
+    expect(await store.getAdmin("abc123")).toEqual(secret);
+    await store.deleteAdmin("abc123");
+    expect(await store.getAdmin("abc123")).toBeUndefined();
+  });
+
+  it("returns undefined for corrupt admin JSON", async () => {
+    const { creds, data } = createFake();
+    const store = new SecretStore(creds);
+    data.set("admin.k", "{not json");
+    expect(await store.getAdmin("k")).toBeUndefined();
+  });
+
+  it("clearAll empties keys()", async () => {
+    const { creds } = createFake();
+    const store = new SecretStore(creds);
+    await store.writeMsalCache("x");
+    await store.setAdmin("k", { token: "t" });
+    await store.getOrCreateNonce();
+    await store.clearAll();
+    expect(await creds.keys()).toEqual([]);
+  });
+});
