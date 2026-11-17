@@ -1,0 +1,38 @@
+import { promises as fs } from "node:fs";
+import path from "node:path";
+import { SafeStorageCredentials, type SafeStorageLike } from "./safe-storage-credentials";
+
+import type { CredentialsLike } from "./secret-store";
+
+export interface ResolvedCredentials {
+  credentials: CredentialsLike;
+  source: "host" | "safeStorage";
+}
+
+/**
+ * Prefers the host's `Common.Credentials` when it exists; otherwise falls back to an
+ * extension-owned safeStorage file. When the host store wins, a stale fallback file is removed.
+ */
+export async function resolveCredentials(deps: {
+  hostCredentials?: { forExtension(ext: object): CredentialsLike };
+  extension: object;
+  safeStorage: SafeStorageLike;
+  folder: string;
+  platform: NodeJS.Platform;
+}): Promise<ResolvedCredentials> {
+  const filePath = path.join(deps.folder, "credentials.json");
+  const host = deps.hostCredentials;
+  if (typeof host?.forExtension === "function") {
+    const credentials = host.forExtension(deps.extension);
+    try {
+      await fs.rm(filePath, { force: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error;
+    }
+    return { credentials, source: "host" };
+  }
+  return {
+    credentials: new SafeStorageCredentials({ safeStorage: deps.safeStorage, filePath, platform: deps.platform }),
+    source: "safeStorage",
+  };
+}

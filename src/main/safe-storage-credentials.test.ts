@@ -1,0 +1,169 @@
+import { promises as fs } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { LINUX_BACKENDS, SafeStorageCredentials, type SafeStorageLike } from "./safe-storage-credentials";
+
+const PREFIX = "enc:";
+
+function fakeSafeStorage(overrides: Partial<SafeStorageLike> = {}): SafeStorageLike {
+  return {
+    isEncryptionAvailable: () => true,
+    encryptString: (plain) => Buffer.from(PREFIX + [...plain].reverse().join(""), "utf8"),
+    decryptString: (enc) => [...enc.toString("utf8").slice(PREFIX.length)].reverse().join(""),
+    ...overrides,
+  };
+}
+
+let dir: string;
+let filePath: string;
+
+beforeEach(async () => {
+  dir = await fs.mkdtemp(path.join(os.tmpdir(), "creds-"));
+  filePath = path.join(dir, "sub", "credentials.json");
+});
+
+afterEach(async () => {
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+const make = (safeStorage = fakeSafeStorage(), platform: NodeJS.Platform = "win32") =>
+  new SafeStorageCredentials({ safeStorage, filePath, platform });
+
+describe("SafeStorageCredentials", () => {
+  it("round-trips a value and never stores plaintext", async () => {
+    const c = make();
+    await c.set("a.key", "super-secret-value");
+    expect(await c.get("a.key")).toBe("super-secret-value");
+    const raw = await fs.readFile(filePath, "utf8");
+    expect(raw).not.toContain("super-secret-value");
+    expect(JSON.parse(raw).version).toBe(1);
+  });
+
+  it.skipIf(process.platform === "win32")("uses 0600 file and 0700 directory", async () => {
+    const c = make();
+    await c.set("k", "v");
+    expect((await fs.stat(filePath)).mode & 0o777).toBe(0o600);
+    expect((await fs.stat(path.dirname(filePath))).mode & 0o777).toBe(0o700);
+  });
+
+  it("returns undefined for a missing key and empty keys for a missing file", async () => {
+    const c = make();
+    expect(await c.get("nope")).toBeUndefined();
+    expect(await c.keys()).toEqual([]);
+  });
+
+  it("keys() is sorted and delete of a missing key is fine", async () => {
+    const c = make();
+    await c.set("b", "1");
+    await c.set("a", "2");
+    await c.set("c", "3");
+    expect(await c.keys()).toEqual(["a", "b", "c"]);
+    await c.delete("b");
+    await c.delete("zzz");
+    expect(await c.keys()).toEqual(["a", "c"]);
+  });
+
+  it("rejects invalid keys and oversized values with TypeError, without leaking them", async () => {
+    const c = make();
+    await expect(c.set("bad key!", "v")).rejects.toBeInstanceOf(TypeError);
+    await expect(c.set("", "v")).rejects.toBeInstanceOf(TypeError);
+    await expect(c.set("k".repeat(129), "v")).rejects.toBeInstanceOf(TypeError);
+    await expect(c.get("bad key!")).rejects.toBeInstanceOf(TypeError);
+    await expect(c.delete("bad key!")).rejects.toBeInstanceOf(TypeError);
+    const err = await c.set("ok", "x".repeat(65537)).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(TypeError);
+    expect((err as Error).message).not.toContain("xxxx");
+    const err2 = await c.set("bad key!", "zq-secret").catch((e: unknown) => e);
+    expect((err2 as Error).message).not.toContain("bad key!");
+    expect((err2 as Error).message).not.toContain("zq-secret");
+    await expect(c.set("ok", "é".repeat(32768))).resolves.toBeUndefined();
+    await expect(c.set("ok", "é".repeat(32769))).rejects.toBeInstanceOf(TypeError);
+  });
+
+  describe("isAvailable", () => {
+    it("is false when encryption is unavailable and other methods reject", async () => {
+      const c = make(fakeSafeStorage({ isEncryptionAvailable: () => false }));
+      expect(await c.isAvailable()).toBe(false);
+      await expect(c.set("k", "v")).rejects.toThrow();
+      await expect(c.get("k")).rejects.toThrow();
+      await expect(c.delete("k")).rejects.toThrow();
+      await expect(c.keys()).rejects.toThrow();
+    });
+
+    it("on linux requires a known backend (fail closed)", async () => {
+      const basic = fakeSafeStorage({ getSelectedStorageBackend: () => "basic_text" });
+      expect(await make(basic, "linux").isAvailable()).toBe(false);
+      expect(await make(fakeSafeStorage(), "linux").isAvailable()).toBe(false);
+      const throwing = fakeSafeStorage({
+        getSelectedStorageBackend: () => {
+          throw new Error("x");
+        },
+      });
+      expect(await make(throwing, "linux").isAvailable()).toBe(false);
+      for (const b of LINUX_BACKENDS) {
+        expect(await make(fakeSafeStorage({ getSelectedStorageBackend: () => b }), "linux").isAvailable()).toBe(true);
+      }
+    });
+
+    it("on darwin does not consult the backend", async () => {
+      expect(await make(fakeSafeStorage(), "darwin").isAvailable()).toBe(true);
+    });
+  });
+
+  it("serializes 20 concurrent sets", async () => {
+    const c = make();
+    await Promise.all(Array.from({ length: 20 }, (_, i) => c.set(`k${i}`, `v${i}`)));
+    expect((await c.keys()).length).toBe(20);
+    for (let i = 0; i < 20; i++) expect(await c.get(`k${i}`)).toBe(`v${i}`);
+    expect(await fs.readdir(path.dirname(filePath))).toEqual(["credentials.json"]);
+  });
+
+  it("does not wedge after a rejected operation", async () => {
+    const c = make();
+    await expect(c.set("bad key", "v")).rejects.toThrow();
+    await c.set("k", "v");
+    expect(await c.get("k")).toBe("v");
+  });
+
+  it("leaves no temp file and rethrows when a write fails", async () => {
+    let fail = false;
+    const c = make(
+      fakeSafeStorage({
+        encryptString: (p) => {
+          if (fail) throw new Error("boom-secret");
+          return Buffer.from(p);
+        },
+      }),
+    );
+    await c.set("k", "v");
+    fail = true;
+    const err = await c.set("k2", "v2").catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).not.toContain("v2");
+    expect((err as Error).message).not.toContain("boom-secret");
+    expect(await fs.readdir(path.dirname(filePath))).toEqual(["credentials.json"]);
+  });
+
+  describe("corrupt file", () => {
+    const cases: Record<string, string> = {
+      "bad json": "{not json SECRETTEXT",
+      "wrong version": JSON.stringify({ version: 2, values: {} }),
+      "non-string value": JSON.stringify({ version: 1, values: { k: 5 } }),
+      "missing values": JSON.stringify({ version: 1 }),
+    };
+    for (const [name, content] of Object.entries(cases)) {
+      it(`rejects everything and leaves the file untouched: ${name}`, async () => {
+        await fs.mkdir(path.dirname(filePath), { recursive: true });
+        await fs.writeFile(filePath, content);
+        const c = make();
+        for (const op of [() => c.get("k"), () => c.set("k", "v"), () => c.delete("k"), () => c.keys()]) {
+          const err = await op().catch((e: unknown) => e);
+          expect(err).toBeInstanceOf(Error);
+          expect((err as Error).message).toBe("Credentials file is unreadable");
+        }
+        expect(await fs.readFile(filePath, "utf8")).toBe(content);
+      });
+    }
+  });
+});
