@@ -160,6 +160,79 @@ describe("AksController.refresh", () => {
   });
 });
 
+describe("AksController.exclusive", () => {
+  it("discards an in-flight refresh that finishes after an exclusive task", async () => {
+    const gate = deferred<DiscoveryResult>();
+    const { controller, store, catalog } = setup([gate.promise]);
+    const running = controller.refresh();
+    const order: string[] = [];
+    const task = controller.exclusive(async () => {
+      order.push("task");
+      store.setClusters({});
+      controller.update({ accounts: [] });
+    });
+    // The task waits for the run that is already executing.
+    await Promise.resolve();
+    expect(order).toEqual([]);
+    gate.resolve({ clusters: [cluster("ghost")], accounts: [account("a")] });
+    await Promise.all([running, task]);
+    expect(order).toEqual(["task"]);
+    expect(store.clusters).toEqual({});
+    expect(store.setClusters).toHaveBeenCalledTimes(1);
+    expect(catalog.apply).not.toHaveBeenCalled();
+    expect(controller.status()).toMatchObject({ accounts: [], refreshing: false });
+  });
+
+  it("holds refreshes requested during the task until it is done, then runs them", async () => {
+    const { controller, discovery } = setup([{ clusters: [], accounts: [] }]);
+    let finish!: () => void;
+    const task = controller.exclusive(() => new Promise<void>((r) => (finish = r)));
+    await Promise.resolve();
+    const refresh = controller.refresh();
+    const after = controller.refreshAfterChange();
+    await new Promise((r) => setTimeout(r, 5));
+    expect(discovery.refresh).not.toHaveBeenCalled();
+    finish();
+    await Promise.all([task, refresh, after]);
+    expect(discovery.refresh).toHaveBeenCalled();
+  });
+
+  it("waits for a failing in-flight refresh and runs the task anyway", async () => {
+    const gate = deferred<DiscoveryResult>();
+    const { controller } = setup([gate.promise]);
+    const running = controller.refresh().catch(() => "failed");
+    const task = controller.exclusive(async () => "done");
+    gate.reject(new Error("offline"));
+    await expect(task).resolves.toBe("done");
+    await expect(running).resolves.toBe("failed");
+  });
+
+  it("runs exclusive tasks one after another and releases after a rejection", async () => {
+    const { controller } = setup();
+    const order: string[] = [];
+    const first = controller.exclusive(async () => {
+      order.push("first");
+      throw new Error("boom");
+    });
+    const second = controller.exclusive(async () => {
+      order.push("second");
+    });
+    await expect(first).rejects.toThrow("boom");
+    await second;
+    expect(order).toEqual(["first", "second"]);
+    await controller.refresh();
+  });
+});
+
+describe("AksController.dropAccount", () => {
+  it("removes the account from the status", async () => {
+    const { controller } = setup([{ clusters: [], accounts: [account("a"), account("b")] }]);
+    await controller.refresh();
+    controller.dropAccount("a");
+    expect(controller.status().accounts.map((a) => a.accountId)).toEqual(["b"]);
+  });
+});
+
 describe("AksController status", () => {
   it("marks a tenant as needing sign-in, or the account when the tenant is unknown", async () => {
     const tenants = [{ tenantId: "t1", displayName: "T1", state: "ok" as const }];

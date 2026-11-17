@@ -19,7 +19,15 @@ const UNAVAILABLE = "Secure storage is unavailable";
 export interface HandlerDeps {
   controller: Pick<
     AksController,
-    "status" | "update" | "refresh" | "refreshAfterChange" | "applyAll" | "cleanupOrphans" | "markNeedsSignIn"
+    | "status"
+    | "update"
+    | "refresh"
+    | "refreshAfterChange"
+    | "applyAll"
+    | "cleanupOrphans"
+    | "markNeedsSignIn"
+    | "dropAccount"
+    | "exclusive"
   >;
   auth: Pick<AuthService, "addAccount" | "signInTenant" | "signOut">;
   discovery: Pick<DiscoveryService, "refreshClusterConfig">;
@@ -87,6 +95,19 @@ export function createHandlers(deps: HandlerDeps): AksHandlers {
     return store.clusters[key];
   };
 
+  /** Removes the account from every cluster and drops the clusters no account sees any more; returns their keys. */
+  const pruneAccount = (accountId: string): string[] => {
+    const kept: Record<string, AksCluster> = {};
+    const revoked: string[] = [];
+    for (const [key, c] of Object.entries(store.clusters)) {
+      const accountIds = c.accountIds.filter((id) => id !== accountId);
+      if (accountIds.length === 0) revoked.push(key);
+      else kept[key] = accountIds.length === c.accountIds.length ? c : { ...c, accountIds };
+    }
+    store.setClusters(kept);
+    return revoked;
+  };
+
   /** One interactive sign-in at a time, bounded by a timeout; then a refresh that sees the result. */
   const interactive = async (signIn: () => Promise<unknown>): Promise<void> => {
     if (signingIn) throw new Error("Sign-in already in progress");
@@ -129,21 +150,31 @@ export function createHandlers(deps: HandlerDeps): AksHandlers {
       run(async () => {
         if (!isNonEmptyString(accountId)) throw new Error("Invalid arguments");
         const before = Object.keys(store.clusters);
-        const { last } = await deps.auth.signOut(accountId);
-        deps.forgetAccount(accountId);
-        if (last) {
-          // Removal only: works without a nonce, which signOut has just deleted with all other secrets.
-          await deps.catalog.clear();
-          deps.setNonce(await deps.secrets.rotateNonce());
-          store.setClusters({});
-          await controller.cleanupOrphans();
-          controller.update({ accounts: [] });
-          return;
-        }
+        // Exclusive: a refresh that read the accounts before the sign-out must not bring them back.
+        const { last, revoked } = await controller.exclusive(async () => {
+          const { last } = await deps.auth.signOut(accountId);
+          deps.forgetAccount(accountId);
+          if (last) {
+            store.setClusters({});
+            // Removal only: works without a nonce, which signOut has just deleted with all other secrets.
+            await deps.catalog.clear();
+            deps.setNonce(await deps.secrets.rotateNonce());
+            await controller.cleanupOrphans();
+            controller.update({ accounts: [] });
+            return { last, revoked: [] as string[] };
+          }
+          controller.dropAccount(accountId);
+          // Local first, so a failing refresh below cannot leave the account's clusters or admin cache usable.
+          const revoked = pruneAccount(accountId);
+          for (const key of revoked) await deps.secrets.deleteAdmin(key);
+          await controller.applyAll();
+          return { last, revoked };
+        });
+        if (last) return;
         // The refresh stores the clusters the other accounts still see and applies the catalog.
         await controller.refreshAfterChange();
         for (const key of before) {
-          if (!Object.hasOwn(store.clusters, key)) await deps.secrets.deleteAdmin(key);
+          if (!revoked.includes(key) && !Object.hasOwn(store.clusters, key)) await deps.secrets.deleteAdmin(key);
         }
       }),
 

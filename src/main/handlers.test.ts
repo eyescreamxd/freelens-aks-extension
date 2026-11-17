@@ -1,6 +1,11 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type AksStatus, IPC } from "../common/ipc";
 import { NeedsSignInError } from "./auth";
+import { AksCatalog } from "./catalog";
+import { AksController } from "./controller";
 import {
   type AksHandlers,
   bindHandlers,
@@ -9,10 +14,12 @@ import {
   type HandlerDeps,
   RESET_ADMIN_NOTE,
 } from "./handlers";
+import { KubeconfigWriter } from "./kubeconfig";
 
 import type { AksCluster, ClusterOverrides } from "../common/model";
+import type { DiscoveryResult } from "./discovery";
 
-const cluster = (key: string): AksCluster => ({
+const cluster = (key: string, accountIds = ["a"]): AksCluster => ({
   key,
   resourceId: `/subscriptions/s/resourceGroups/rg/providers/Microsoft.ContainerService/managedClusters/${key}`,
   name: key,
@@ -30,7 +37,7 @@ const cluster = (key: string): AksCluster => ({
   localAccountsDisabled: false,
   privateCluster: false,
   fqdn: `${key}.example.io`,
-  accountIds: ["a"],
+  accountIds,
 });
 
 const STATUS: AksStatus = {
@@ -75,6 +82,11 @@ function setup(over: { signOut?: { last: boolean } } = {}) {
       applyAll: vi.fn(log("applyAll")),
       cleanupOrphans: vi.fn(log("cleanupOrphans")),
       markNeedsSignIn: vi.fn(),
+      dropAccount: vi.fn((id: string) => calls.push(`dropAccount:${id}`)),
+      exclusive: async <T>(task: () => Promise<T>): Promise<T> => {
+        calls.push("exclusive");
+        return task();
+      },
     },
     auth: {
       addAccount: vi.fn(log("addAccount", { accountId: "a", username: "u", homeTenantId: "h" })),
@@ -126,19 +138,46 @@ describe("createHandlers", () => {
   it("signOut of the last account clears the catalog, then rotates the nonce and hands it to the server", async () => {
     const { handlers, deps, calls, store } = setup({ signOut: { last: true } });
     await expect(handlers.signOut("a")).resolves.toMatchObject({ ok: true });
-    expect(calls.slice(0, 4)).toEqual(["signOut", "catalog.clear", "rotateNonce", "setNonce"]);
+    expect(calls.slice(0, 5)).toEqual(["exclusive", "signOut", "catalog.clear", "rotateNonce", "setNonce"]);
     expect(deps.setNonce).toHaveBeenCalledWith("f".repeat(64));
     expect(store.clusters).toEqual({});
     expect(deps.controller.refreshAfterChange).not.toHaveBeenCalled();
     expect(deps.forgetAccount).toHaveBeenCalledWith("a");
   });
 
-  it("signOut of one of several accounts refreshes and drops admin caches of vanished clusters", async () => {
-    const { handlers, deps, calls } = setup();
+  it("signOut of one of several accounts prunes locally first, then refreshes and drops what vanished", async () => {
+    const { handlers, deps, calls, store } = setup();
+    store.clusters = { k1: cluster("k1", ["a", "b"]), k2: cluster("k2", ["a"]), k3: cluster("k3", ["b"]) };
+    deps.controller.refreshAfterChange.mockImplementationOnce(async () => {
+      calls.push("refreshAfterChange");
+      store.clusters = { k1: cluster("k1", ["b"]) };
+    });
     await expect(handlers.signOut("a")).resolves.toMatchObject({ ok: true });
-    expect(calls).toEqual(["signOut", "refreshAfterChange", "deleteAdmin:k2"]);
+    expect(calls).toEqual([
+      "exclusive",
+      "signOut",
+      "dropAccount:a",
+      "deleteAdmin:k2",
+      "applyAll",
+      "refreshAfterChange",
+      "deleteAdmin:k3",
+    ]);
     expect(deps.catalog.clear).not.toHaveBeenCalled();
     expect(deps.secrets.rotateNonce).not.toHaveBeenCalled();
+  });
+
+  it("signOut of one of several accounts revokes its clusters even when the refresh fails", async () => {
+    const { handlers, deps, store } = setup();
+    store.clusters = { k1: cluster("k1", ["a", "b"]), k2: cluster("k2", ["a"]) };
+    deps.controller.refreshAfterChange.mockRejectedValueOnce(new Error("ARM GET /tenants failed: 503"));
+    await expect(handlers.signOut("a")).resolves.toEqual({ ok: false, error: "ARM GET /tenants failed: 503" });
+    expect(Object.keys(store.clusters)).toEqual(["k1"]);
+    expect(store.clusters.k1.accountIds).toEqual(["b"]);
+    expect(deps.secrets.deleteAdmin).toHaveBeenCalledWith("k2");
+    expect(deps.secrets.deleteAdmin).not.toHaveBeenCalledWith("k1");
+    // The catalog drops the vanished cluster through applyAll of the pruned store.
+    expect(deps.controller.applyAll).toHaveBeenCalledTimes(1);
+    expect(deps.forgetAccount).toHaveBeenCalledWith("a");
   });
 
   it("setOverrides stores and applies without ARM calls", async () => {
@@ -282,5 +321,81 @@ describe("bindHandlers", () => {
     });
     await expect(bound.get(IPC.signOut)?.({}, "a")).resolves.toEqual({ name: "signOut", args: ["a"] });
     await expect(bound.get(IPC.status)?.({}, "ignored")).resolves.toEqual({ name: "status", args: [] });
+  });
+});
+
+describe("last sign-out against a refresh in flight", () => {
+  it("leaves no clusters, entities, files or accounts when the older refresh finishes after it", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "aks-signout-"));
+    try {
+      const account = { accountId: "a", username: "a@example.com", state: "ok" as const, tenants: [] };
+      let release!: (r: DiscoveryResult) => void;
+      const results: Array<Promise<DiscoveryResult>> = [
+        Promise.resolve({ clusters: [cluster("k1")], accounts: [account] }),
+        new Promise((r) => {
+          release = r;
+        }),
+      ];
+      const store = {
+        clusters: {} as Record<string, AksCluster>,
+        setClusters(c: Record<string, AksCluster>) {
+          store.clusters = c;
+        },
+        setLastRefresh: () => undefined,
+        setOverrides: () => undefined,
+      };
+      const writer = new KubeconfigWriter(dir);
+      let nonce = "n".repeat(64);
+      const catalog = new AksCatalog({
+        writer,
+        exec: async () => ({ execPath: "/node", helperPath: "/helper.js", endpoint: "ep", nonce }),
+        usernameOf: (id) => controller.usernameOf(id),
+        getInfo: () => ({ endpoints: { public: { server: "https://k1:443", certificateAuthorityData: "" } } }),
+        getOverrides: () => undefined,
+        isConnected: () => false,
+      });
+      const controller = new AksController({
+        discovery: { refresh: () => results.shift() ?? Promise.resolve({ clusters: [], accounts: [] }) },
+        catalog,
+        writer,
+        store,
+        initial: { storage: "available", helper: "ok", endpoint: "ok" },
+      });
+      const handlers = createHandlers({
+        controller,
+        auth: {
+          addAccount: vi.fn(),
+          signInTenant: vi.fn(),
+          signOut: vi.fn(async () => ({ last: true })),
+        },
+        discovery: { refreshClusterConfig: vi.fn() },
+        broker: { resetAdmin: vi.fn() },
+        catalog,
+        secrets: { rotateNonce: async () => "r".repeat(64), deleteAdmin: vi.fn() },
+        store,
+        setNonce: (next) => {
+          nonce = next;
+        },
+        forgetAccount: vi.fn(),
+      });
+
+      await controller.refresh();
+      expect(catalog.entities).toHaveLength(1);
+      // A refresh that read the accounts before the sign-out is still running.
+      const stale = controller.refresh();
+      const signOut = handlers.signOut("a");
+      await new Promise((r) => setTimeout(r, 5));
+      release({ clusters: [cluster("k1")], accounts: [account] });
+      await expect(signOut).resolves.toMatchObject({ ok: true });
+      await stale;
+
+      expect(store.clusters).toEqual({});
+      expect(catalog.entities).toHaveLength(0);
+      expect(await writer.listKeys()).toEqual([]);
+      expect(controller.status().accounts).toEqual([]);
+      expect(nonce).toBe("r".repeat(64));
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

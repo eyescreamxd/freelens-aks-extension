@@ -35,6 +35,12 @@ export class AksController {
   private readonly listeners = new Set<Listener>();
   private current: Promise<void> | undefined;
   private pending: Promise<void> | undefined;
+  /** The discovery run actually executing, as opposed to one waiting for an exclusive task. */
+  private executing: Promise<void> | undefined;
+  /** Held while an exclusive task runs; refreshes wait for it before they start. */
+  private lock: Promise<void> | undefined;
+  /** Bumped by every exclusive task, so a run that began before it drops its results. */
+  private epoch = 0;
 
   constructor(private readonly deps: ControllerDeps) {
     this.state = {
@@ -92,6 +98,30 @@ export class AksController {
     this.update({ accounts });
   }
 
+  dropAccount(accountId: string): void {
+    this.update({ accounts: this.state.accounts.filter((a) => a.accountId !== accountId) });
+  }
+
+  /**
+   * Runs `task` with no refresh executing or publishing: it waits for the run in flight (whose results are then
+   * dropped), and refreshes requested meanwhile start only after `task`, so they read the state it left.
+   */
+  async exclusive<T>(task: () => Promise<T>): Promise<T> {
+    while (this.lock) await this.lock;
+    let release!: () => void;
+    this.lock = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.epoch++;
+    try {
+      await this.executing?.catch(() => undefined);
+      return await task();
+    } finally {
+      this.lock = undefined;
+      release();
+    }
+  }
+
   /** Joins the refresh in flight, or starts one. */
   refresh(): Promise<void> {
     return this.current ?? this.start();
@@ -123,17 +153,34 @@ export class AksController {
   }
 
   private start(): Promise<void> {
-    const run: Promise<void> = this.run().finally(() => {
+    const run: Promise<void> = this.afterLock().finally(() => {
       if (this.current === run) this.current = undefined;
     });
     this.current = run;
     return run;
   }
 
+  private async afterLock(): Promise<void> {
+    while (this.lock) await this.lock;
+    const executing = this.run();
+    this.executing = executing;
+    try {
+      await executing;
+    } finally {
+      if (this.executing === executing) this.executing = undefined;
+    }
+  }
+
   private async run(): Promise<void> {
+    const epoch = this.epoch;
     this.update({ refreshing: true });
     try {
       const result = await this.deps.discovery.refresh();
+      if (epoch !== this.epoch) {
+        // An exclusive task (a sign-out) started meanwhile: these results predate it.
+        this.update({ refreshing: false });
+        return;
+      }
       const lastRefresh = (this.deps.now?.() ?? new Date()).toISOString();
       this.deps.store.setClusters(Object.fromEntries(result.clusters.map((c) => [c.key, c])));
       this.deps.store.setLastRefresh(lastRefresh);
