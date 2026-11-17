@@ -333,6 +333,64 @@ export class SecretStore {
 
 ---
 
+### Task 5b: Запасное хранилище на Electron `safeStorage`
+
+_(решение пользователя 2026-11-17)_ `Common.Credentials` есть только в Freelens после 2.0.0. В опубликованном 2.0.0 и в его `@freelensapp/extensions` этого API нет. На таком хосте плагин шифрует значения сам через Electron `safeStorage`, с той же защитой: DPAPI или Keychain. Если хост отдаёт `Common.Credentials`, плагин использует его.
+
+**Files:**
+
+- Create: `src/main/safe-storage-credentials.ts`, `src/main/credentials.ts`
+- Test: `src/main/safe-storage-credentials.test.ts`, `src/main/credentials.test.ts`
+
+**Interfaces:**
+
+- Consumes: `CredentialsLike` (Task 5, `src/main/secret-store.ts`).
+- Produces:
+
+```ts
+// safe-storage-credentials.ts
+export interface SafeStorageLike {
+  isEncryptionAvailable(): boolean;
+  encryptString(plain: string): Buffer;
+  decryptString(enc: Buffer): string;
+  getSelectedStorageBackend?(): string; // только Linux
+}
+export const LINUX_BACKENDS = ["gnome_libsecret", "kwallet", "kwallet5", "kwallet6"];
+export class SafeStorageCredentials implements CredentialsLike {
+  constructor(deps: { safeStorage: SafeStorageLike; filePath: string; platform: NodeJS.Platform });
+}
+// credentials.ts
+export function resolveCredentials(deps: {
+  hostCredentials?: { forExtension(ext: object): CredentialsLike }; // Common.Credentials, если есть
+  extension: object;
+  safeStorage: SafeStorageLike;
+  folder: string;
+  platform: NodeJS.Platform;
+}): Promise<{ credentials: CredentialsLike; source: "host" | "safeStorage" }>;
+```
+
+- [ ] **Step 1: Написать падающие тесты `safe-storage-credentials.test.ts`.** Использовать фейк `safeStorage` (encrypt = reverse + префикс) и временный каталог.
+  - `set`, затем `get` возвращает значение. Файл `<folder>/credentials.json` существует, его содержимое не содержит открытого значения. На POSIX права файла `0600`.
+  - Пять методов ведут себя как `Credentials` из C5:
+    - `keys()` отсортирован;
+    - `delete` отсутствующего ключа не ошибка;
+    - ключ вне `^[A-Za-z0-9._-]{1,128}$` или значение больше 65536 байт UTF-8 дают `TypeError`;
+    - тексты ошибок не содержат ни значения, ни ключа.
+  - `isAvailable()`: `isEncryptionAvailable() === false` → `false`. На `linux` с backend `basic_text` → `false`, с `gnome_libsecret` → `true`. Если `isAvailable()` равен `false`, остальные методы отклоняются.
+  - 20 параллельных `set` без `await` между ними: все значения на месте, файл читается. Записи сериализуются, запись атомарная (temp + rename).
+  - Повреждённый файл: все методы отклоняются с ошибкой без содержимого. Файл не перезаписывается.
+- [ ] **Step 2: Написать падающие тесты `credentials.test.ts`.**
+  - Если `hostCredentials` есть, результат — `source: "host"`. Существующий `credentials.json` удаляется, потому что старые значения больше не нужны и не должны лежать на диске.
+  - Если `hostCredentials` нет, результат — `source: "safeStorage"`, файл `<folder>/credentials.json`.
+- [ ] **Step 3:** Запустить `pnpm vitest run src/main/safe-storage-credentials.test.ts src/main/credentials.test.ts`, ожидается FAIL.
+- [ ] **Step 4:** Реализовать. Формат файла: `{ "version": 1, "values": { "<key>": "<base64 ciphertext>" } }`. Записи идут цепочкой promise. Каталог создаётся с правами `0700`.
+- [ ] **Step 5:** Запустить снова, ожидается PASS. Затем полный набор проверок.
+- [ ] **Step 6:** Commit `feat(secrets): safeStorage fallback when the host has no Credentials`.
+
+Task 10 подключает это так: `resolveCredentials({ hostCredentials: (Common as any).Credentials, extension: this, safeStorage: electron.safeStorage, folder, platform: process.platform })`. Тип хоста проверяется во время выполнения. Источник хранилища показывается в статусе.
+
+---
+
 ### Task 6: Протокол, HelperServer и helper
 
 **Files:**

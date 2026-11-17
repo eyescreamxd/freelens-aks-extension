@@ -68,6 +68,12 @@
   `docs/extensions/api.md`): значения шифруются `safeStorage`, ключ 1–128 символов
   `[A-Za-z0-9._-]` в открытом виде, значение — строка до 64 KiB. При отсутствии
   хранилища ОС `isAvailable()` = `false`, fallback в открытый текст запрещён.
+- _(решение пользователя 2026-11-17)_ `Common.Credentials` появился в Freelens после релиза
+  2.0.0 и отсутствует в опубликованных 2.0.0 и `@freelensapp/extensions` 2.0.0. На таком
+  хосте плагин хранит значения сам: Electron `safeStorage` (тот же DPAPI/Keychain/libsecret),
+  файл `credentials.json` с правами `0600` в каталоге данных плагина, те же лимиты и та же
+  проверка Linux-backend (fail closed). Когда хост отдаёт `Common.Credentials`, плагин
+  использует его и удаляет свой файл; пользователь один раз входит заново.
 - Нативные модули (`.node`) запрещены (`docs/extensions/binaries.md`); разрешены
   JS-бандл и исполняемые файлы, запускаемые из main через `child_process`.
 - Main entry point — ESM, иначе hot reload не работает.
