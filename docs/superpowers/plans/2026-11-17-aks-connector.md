@@ -27,7 +27,8 @@
 - Client ID по умолчанию: `04b07795-8ddb-461a-bbee-02f9e1bf7b46` (Azure CLI). Authority: `https://login.microsoftonline.com/organizations`, для отдельного тенанта — `https://login.microsoftonline.com/<tenantId>`.
 - Scope ARM: `https://management.azure.com/.default`. Scope AKS: `6dae42f8-4368-4678-94ff-3960e28e3630/.default`.
 - Версии ARM API: `Microsoft.ContainerService` — `2024-09-01`, `/tenants` и `/subscriptions` — `2022-12-01`. Через context7 или документацию Azure REST нужно проверить, что эти версии поддерживают `listClusterUserCredential` и параметр `server-fqdn`.
-- `metadata.source` сущностей — `"azure-aks"`. Метки каталога: `azure-tenant`, `azure-subscription`, `azure-resource-group`, `azure-region`, `aks-auth` (`entra` | `entra-azure-rbac` | `admin` | `unavailable`), `aks-private` (`true` | `false`), `aks-power-state`.
+- Несколько учёток Entra в одном кэше MSAL. Учётку идентифицирует `homeAccountId`. Кластер, видимый из нескольких учёток, — одна сущность. Учётка подключения: переопределение, если оно в списке видящих учёток, иначе первая по порядку входа. Ключи `Credentials` не содержат UPN и `homeAccountId`.
+- `metadata.source` сущностей — `"azure-aks"`. Метки каталога: `azure-account` (UPN учётки подключения), `azure-tenant`, `azure-subscription`, `azure-resource-group`, `azure-region`, `aks-auth` (`entra` | `entra-azure-rbac` | `admin` | `unavailable`), `aks-private` (`true` | `false`), `aks-power-state`.
 - Kubeconfig лежит в `<getExtensionFileFolder()>/kubeconfigs/<tenantId>/<clusterKey>.yaml`, где `clusterKey` = `sha256(resourceId.toLowerCase())` в hex. Права: файл `0600`, каталоги `0700` (на POSIX). Запись атомарная: temp-файл, затем rename. Файл перезаписывается только при изменении содержимого.
 - Exec в kubeconfig: `apiVersion: client.authentication.k8s.io/v1`, `interactiveMode: Never`, `provideClusterInfo: false`. В env передаются `ELECTRON_RUN_AS_NODE=1`, `FREELENS_AKS_ENDPOINT` и `FREELENS_AKS_NONCE`.
 - Endpoint: `\\.\pipe\freelens-aks-<16 hex>` на Windows, `<getExtensionFileFolder()>/run/helper.sock` в каталоге `0700` на POSIX. Endpoint и nonce (32 байта, hex) создаются один раз. Nonce хранится в `Credentials` (`helper.nonce`), endpoint на Windows — в `ExtensionStore`. «Выйти» перевыпускает nonce.
@@ -47,6 +48,12 @@
 3. **Тенант требует MFA или Conditional Access, или в тенанте нет подписок.** Пользователь ожидает, что остальные тенанты в списке, а проблемный помечен «needs sign-in». Падения быть не должно. Тест в Task 9.
 4. **Одинаковые имена кластеров в разных RG и подписках.** Пользователь ожидает разные сущности и разные файлы, а в каталоге имена различимы по меткам. Тест в Task 9.
 5. **Повторное обновление, когда кластер подключён и не изменился.** Пользователь ожидает, что соединение не рвётся и файл не переписывается. Тесты в Task 4 (запись только при изменении) и Task 9 (существующий кластер не отключается).
+6. **Выход из одной из двух учёток.** Пользователь ожидает:
+   - кластеры, видимые только через эту учётку, отключаются и исчезают;
+   - кластеры, видимые и через вторую учётку, остаются, а при следующем подключении берут токен второй учётки;
+   - вторая учётка не требует повторного входа.
+
+   Тесты в Task 7 и Task 9.
 
 ---
 
@@ -118,8 +125,10 @@ export interface AksCluster {
   aadManaged: boolean; aadLegacy: boolean; azureRbac: boolean;
   localAccountsDisabled: boolean; privateCluster: boolean;
   fqdn?: string; privateFqdn?: string;
+  accountIds: string[];          // homeAccountId учёток, которые видят кластер, в порядке входа
 }
-export interface ClusterOverrides { mode?: AuthMode; server?: ServerKind }
+export interface ClusterOverrides { mode?: AuthMode; server?: ServerKind; accountId?: string }
+export function selectAccount(c: AksCluster, o?: ClusterOverrides): string | undefined;
 export function availableModes(c: AksCluster): AuthMode[];            // порядок: entra, admin
 export function selectAuthMode(c: AksCluster, o?: ClusterOverrides): AuthMode | undefined; // undefined = unavailable
 export function selectServerKind(c: AksCluster, o?: ClusterOverrides): ServerKind | undefined;
@@ -132,6 +141,7 @@ export function authLabel(c: AksCluster, o?: ClusterOverrides): "entra" | "entra
   - `aadLegacy:true, localAccountsDisabled:false` → `["admin"]`; `o.mode:"entra"` игнорируется → `"admin"`.
   - `aadLegacy:true, localAccountsDisabled:true` → `[]`, `selectAuthMode` = `undefined`, `authLabel` = `"unavailable"`.
   - нет AAD, `localAccountsDisabled:true` → `undefined`.
+  - `selectAccount`: `accountIds:["a","b"]` → `"a"`; `o.accountId:"b"` → `"b"`; `o.accountId:"x"` (нет в списке) → `"a"`; `accountIds:[]` → `undefined`.
   - `selectServerKind`: `fqdn` есть → `"public"`; только `privateFqdn` → `"private"`; `o.server:"private"` при наличии `privateFqdn` → `"private"`; `o.server:"public"` без `fqdn` → `"private"`; ни одного → `undefined`.
 - [ ] **Step 2:** Запустить `pnpm vitest run src/common/model.test.ts`. Ожидается FAIL: модуля ещё нет.
 - [ ] **Step 3:** Реализовать функции. Переопределение применяется, только если вариант доступен.
@@ -151,7 +161,7 @@ export function authLabel(c: AksCluster, o?: ClusterOverrides): "entra" | "entra
 
 ```ts
 export type Fetch = typeof globalThis.fetch;
-export type GetArmToken = (tenantId: string | undefined) => Promise<string>;
+export type GetArmToken = (tenantId: string | undefined) => Promise<string>;  // уже привязан к одной учётке; ArmClient создаётся на учётку
 export interface ArmTenant { tenantId: string; displayName: string }
 export interface ArmSubscription { subscriptionId: string; displayName: string; tenantId: string; state: string }
 export interface ArmManagedCluster { id: string; name: string; location: string; properties: Record<string, unknown> }
@@ -164,7 +174,7 @@ export class ArmClient {
   listUserCredential(tenantId: string, resourceId: string, server: ServerKind): Promise<string>;  // base64 kubeconfig
   listAdminCredential(tenantId: string, resourceId: string, server: ServerKind): Promise<string>;
 }
-export function toAksCluster(t: ArmTenant, s: ArmSubscription, m: ArmManagedCluster, key: string): AksCluster;
+export function toAksCluster(t: ArmTenant, s: ArmSubscription, m: ArmManagedCluster, key: string, accountId: string): AksCluster; // accountIds: [accountId]
 ```
 
 - [ ] **Step 1: Написать падающие тесты** на фейковом `fetch`, который записывает запросы:
@@ -321,26 +331,31 @@ export async function runHelper(argv: string[], env: Record<string, string | und
 export const AZURE_CLI_CLIENT_ID = "04b07795-8ddb-461a-bbee-02f9e1bf7b46";
 export const ARM_SCOPE = "https://management.azure.com/.default";
 export const AKS_SCOPE = "6dae42f8-4368-4678-94ff-3960e28e3630/.default";
-export class NeedsSignInError extends Error { tenantId?: string }
+export class NeedsSignInError extends Error { accountId?: string; tenantId?: string }
 export interface AccessToken { token: string; expiresOn: Date }
+export interface AccountInfo { accountId: string; username: string; homeTenantId: string } // accountId = homeAccountId
 export class AuthService {
   constructor(deps: { clientId: string; secrets: SecretStore; openBrowser: (url: string) => Promise<void>;
+                      getOrder: () => string[]; setOrder: (ids: string[]) => void;   // порядок входа, хранится в AksStore
                       createApp?: (cfg: import("@azure/msal-node").Configuration) => import("@azure/msal-node").PublicClientApplication });
-  signIn(tenantId?: string): Promise<{ username: string }>;    // interactive, loopback
-  account(): Promise<{ username: string; homeTenantId: string } | undefined>;
-  getToken(scope: string, tenantId?: string): Promise<AccessToken>; // silent; interaction_required → NeedsSignInError
-  signOut(): Promise<void>;                                     // удалить аккаунты из кэша + secrets.clearAll()
+  addAccount(): Promise<AccountInfo>;                                   // interactive, prompt select_account, loopback
+  signInTenant(accountId: string, tenantId: string): Promise<void>;     // interactive, loginHint = username учётки
+  accounts(): Promise<AccountInfo[]>;                                   // в порядке входа
+  getToken(scope: string, accountId: string, tenantId?: string): Promise<AccessToken>; // silent; interaction_required → NeedsSignInError
+  signOut(accountId: string): Promise<{ last: boolean }>;               // removeAccount; last → secrets.clearAll()
 }
 ```
 
 - [ ] **Step 1:** Уточнить API `@azure/msal-node` через context7: `acquireTokenInteractive({ scopes, openBrowser, successTemplate, errorTemplate })`, `acquireTokenSilent({ account, scopes, authority })`, `ICachePlugin` (`beforeCacheAccess` / `afterCacheAccess`, `cacheHasChanged`), класс `InteractionRequiredAuthError`.
 - [ ] **Step 2: Написать падающие тесты** на фейковой `PublicClientApplication`, которую подставляет `createApp`:
   - Cache plugin: `afterCacheAccess` с `cacheHasChanged:true` вызывает `secrets.writeMsalCache` с результатом `serialize()`. `beforeCacheAccess` вызывает `deserialize` со значением из `readMsalCache`.
-  - `getToken(AKS_SCOPE, "t1")` вызывает `acquireTokenSilent` с `authority: "https://login.microsoftonline.com/t1"` и возвращает `expiresOn`.
-  - `InteractionRequiredAuthError` превращается в `NeedsSignInError` с `tenantId: "t1"`.
-  - Если аккаунта нет, `getToken` бросает `NeedsSignInError`.
-  - После `signOut` вызван `secrets.clearAll`.
-  - Если `secrets.isAvailable()` возвращает `false`, `signIn` бросает `Error("Secure storage is unavailable")` и не вызывает `acquireTokenInteractive`.
+  - `getToken(AKS_SCOPE, "acc1", "t1")` вызывает `acquireTokenSilent` с аккаунтом `acc1` и `authority: "https://login.microsoftonline.com/t1"`, возвращает `expiresOn`.
+  - `InteractionRequiredAuthError` превращается в `NeedsSignInError` с `accountId: "acc1"` и `tenantId: "t1"`.
+  - Если аккаунта `acc9` нет в кэше, `getToken` бросает `NeedsSignInError`.
+  - Две учётки, `addAccount` дважды: `accounts()` возвращает обе в порядке входа, `acquireTokenInteractive` вызван с `prompt: "select_account"`.
+  - `addAccount` для учётки, которая уже есть, не дублирует её в порядке.
+  - `signOut("acc1")` при двух учётках: `removeAccount` вызван для `acc1`, `{ last: false }`, `clearAll` не вызван, `getToken(…, "acc2")` работает. Затем `signOut("acc2")` даёт `{ last: true }` и вызывает `clearAll`.
+  - Если `secrets.isAvailable()` возвращает `false`, `addAccount` бросает `Error("Secure storage is unavailable")` и не вызывает `acquireTokenInteractive`.
 - [ ] **Step 3:** Запустить `pnpm vitest run src/main/auth.test.ts`, ожидается FAIL.
 - [ ] **Step 4:** Реализовать. Authority по умолчанию — `…/organizations`.
 - [ ] **Step 5:** Запустить снова, ожидается PASS.
@@ -360,18 +375,21 @@ export class AuthService {
 
 ```ts
 export class CredentialBroker {
-  constructor(deps: { auth: Pick<AuthService,"getToken">; arm: Pick<ArmClient,"listAdminCredential">; secrets: SecretStore;
+  constructor(deps: { auth: Pick<AuthService,"getToken">; armFor: (accountId: string) => Pick<ArmClient,"listAdminCredential">;
+                      secrets: SecretStore;
                       getCluster: (key: string) => AksCluster | undefined; getOverrides: (key: string) => ClusterOverrides | undefined;
-                      onNeedsSignIn: (tenantId?: string) => void });
+                      onNeedsSignIn: (accountId: string, tenantId?: string) => void });
   resolve(clusterKey: string): Promise<ExecCredentialStatus>;
   resetAdmin(clusterKey: string): Promise<void>;
 }
 ```
 
 - [ ] **Step 1: Написать падающие тесты:**
-  - Entra: `resolve` возвращает `{ token, expirationTimestamp: expiresOn.toISOString() }`. `getToken` вызван с `(AKS_SCOPE, cluster.tenantId)`.
-  - Entra, `getToken` бросает `NeedsSignInError`: вызван `onNeedsSignIn(tenantId)`, `resolve` отклоняется с `"Sign in to Azure again in Freelens (AKS connector)"`.
-  - Admin, кэш пуст: один вызов `listAdminCredential` с `selectServerKind`, результат сохранён через `setAdmin`. Возвращаются `clientCertificateData` и `clientKeyData` в PEM и `token`. `expirationTimestamp` — `validTo` сертификата (`X509Certificate`).
+  - Entra: `resolve` возвращает `{ token, expirationTimestamp: expiresOn.toISOString() }`. `getToken` вызван с `(AKS_SCOPE, selectAccount(cluster), cluster.tenantId)`.
+  - Entra, `accountIds:["a","b"]`, переопределение `accountId:"b"`: токен берётся у `b`.
+  - Entra, `getToken` бросает `NeedsSignInError`: вызван `onNeedsSignIn(accountId, tenantId)`, `resolve` отклоняется с `"Sign in to Azure again in Freelens (AKS connector)"`.
+  - `accountIds:[]` (учётка вышла): `resolve` отклоняется с `"No signed-in Azure account can reach this cluster"`.
+  - Admin, кэш пуст: один вызов `armFor(selectAccount(cluster)).listAdminCredential` с `selectServerKind`, результат сохранён через `setAdmin`. Возвращаются `clientCertificateData` и `clientKeyData` в PEM и `token`. `expirationTimestamp` — `validTo` сертификата (`X509Certificate`).
   - Admin, кэш есть: `listAdminCredential` не вызывается.
   - После `resetAdmin` следующий `resolve` снова зовёт ARM.
   - Режим `undefined`: `resolve` отклоняется с `"Cluster cannot be connected: no supported sign-in mode"`.
@@ -397,6 +415,7 @@ export class CredentialBroker {
 // store.ts
 export interface AksStoreModel {
   clientId: string; concurrency: number; pipeId?: string;
+  accountOrder: string[];                                   // homeAccountId в порядке входа (не секрет, в Credentials не кладётся)
   overrides: Record<string, ClusterOverrides>;
   clusterInfo: Record<string, { endpoints: Partial<Record<ServerKind, ClusterEndpoint>>; error?: string }>;
   lastRefresh?: string;
@@ -404,12 +423,14 @@ export interface AksStoreModel {
 export class AksStore extends Common.Store.ExtensionStore<AksStoreModel> { /* observable поля + fromStore/toJSON, как в шаблоне */ }
 
 // discovery.ts
+export interface TenantStatus { tenantId: string; displayName: string; state: "ok" | "needs-sign-in" | "error"; error?: string }
 export interface DiscoveryResult {
-  clusters: AksCluster[];
-  tenants: Array<{ tenantId: string; displayName: string; state: "ok" | "needs-sign-in" | "error"; error?: string }>;
+  clusters: AksCluster[];                                                 // слиты по key, accountIds — объединение в порядке входа
+  accounts: Array<{ accountId: string; username: string; tenants: TenantStatus[] }>;
 }
 export class DiscoveryService {
-  constructor(deps: { arm: ArmClient; clusterKey: (resourceId: string) => string; concurrency: number;
+  constructor(deps: { accounts: () => Promise<AccountInfo[]>; armFor: (accountId: string) => ArmClient;
+                      clusterKey: (resourceId: string) => string; concurrency: number;
                       getInfo: (key: string) => AksStoreModel["clusterInfo"][string] | undefined;
                       setInfo: (key: string, v: AksStoreModel["clusterInfo"][string]) => void;
                       getOverrides: (key: string) => ClusterOverrides | undefined });
@@ -420,7 +441,7 @@ export class DiscoveryService {
 // catalog.ts
 export class AksCatalog {
   readonly entities: import("mobx").IObservableArray<Common.Catalog.KubernetesCluster>;
-  constructor(deps: { writer: KubeconfigWriter; exec: () => Promise<ExecTarget>;
+  constructor(deps: { writer: KubeconfigWriter; exec: () => Promise<ExecTarget>; usernameOf: (accountId: string) => string;
                       getInfo: (key: string) => AksStoreModel["clusterInfo"][string] | undefined;
                       getOverrides: (key: string) => ClusterOverrides | undefined; isConnected: (key: string) => boolean });
   apply(clusters: AksCluster[]): Promise<void>;       // добавить/обновить/удалить
@@ -432,7 +453,10 @@ export class AksCatalog {
 `isConnected(key)` строится в Task 10 на `Main.Catalog.getClusterById(key)?.status` (C5).
 
 - [ ] **Step 1: Написать падающие тесты `discovery.test.ts`** на фейковом `ArmClient`:
-  - 2 тенанта. Второй бросает `NeedsSignInError` на `listSubscriptions`. Результат: кластеры первого тенанта и `tenants[1].state === "needs-sign-in"`.
+  - 2 тенанта. Второй бросает `NeedsSignInError` на `listSubscriptions`. Результат: кластеры первого тенанта и `accounts[0].tenants[1].state === "needs-sign-in"`.
+  - Две учётки `a` и `b`, каждая видит свой тенант: в результате кластеры обоих тенантов, `accountIds` у каждого — `["a"]` или `["b"]`.
+  - Обе учётки видят один кластер (тот же resource ID): одна запись, `accountIds: ["a","b"]`. Вызов credential для него — один раз.
+  - Учётка `a` целиком в `needs-sign-in`: кластеры учётки `b` в результате есть.
   - Подписка, где `listManagedClusters` бросает `ArmError(403)`, не мешает соседней подписке.
   - Два кластера `prod` в разных RG дают два элемента с разными `key`.
   - Для нового кластера `listUserCredential` вызывается ровно 1 раз и `setInfo` сохраняет `endpoints.public`. При втором `refresh()` с тем же store вызовов 0.
@@ -446,6 +470,8 @@ export class AksCatalog {
   - `apply([a])`, когда `b` подключён: у сущности `b` вызван `disconnect()`, затем сущность удалена из `entities`, затем удалён файл.
   - Кластер без `clusterInfo.endpoints` или с режимом `undefined` получает сущность с `status.phase = "disconnected"`, `status.enabled = false`, меткой `aks-auth: unavailable` и без файла.
   - `clear()` удаляет все сущности и файлы.
+  - Выход из одной учётки (Review Focus 6): `apply` с результатом, где кластер `x` пропал (видела только вышедшая учётка), а у кластера `y` `accountIds` сменились с `["a","b"]` на `["b"]`. У `x` вызван `disconnect()`, сущность и файл удалены. `y` не отключён, его метка `azure-account` теперь UPN учётки `b`, файл не переписан (содержимое exec не зависит от учётки).
+  - Метка `azure-account` берётся из `selectAccount` и имени учётки (новая зависимость `usernameOf: (accountId: string) => string`).
 - [ ] **Step 3:** Запустить `pnpm vitest run src/main/discovery.test.ts src/main/catalog.test.ts`, ожидается FAIL.
 - [ ] **Step 4:** Реализовать. Ограничение параллелизма — простой семафор в `discovery.ts`, без зависимостей.
 - [ ] **Step 5:** Запустить снова, ожидается PASS.
@@ -465,12 +491,13 @@ export class AksCatalog {
 - Produces (`src/common/ipc.ts`):
 
 ```ts
-export const IPC = { status: "aks:status", signIn: "aks:sign-in", signOut: "aks:sign-out", refresh: "aks:refresh",
+export const IPC = { status: "aks:status", addAccount: "aks:add-account", signInTenant: "aks:sign-in-tenant",
+  signOut: "aks:sign-out" /* (accountId) */, refresh: "aks:refresh",
   refreshCluster: "aks:refresh-cluster", resetAdmin: "aks:reset-admin", setOverrides: "aks:set-overrides",
   statusChanged: "aks:status-changed" } as const;
 export interface AksStatus {
   storage: "available" | "unavailable"; helper: "ok" | "failed";
-  account?: { username: string }; tenants: DiscoveryResult["tenants"];
+  accounts: DiscoveryResult["accounts"];
   lastRefresh?: string; refreshing: boolean; error?: string;
 }
 ```
@@ -484,9 +511,13 @@ export interface AksStatus {
   2. `helperPath = join(import.meta.dirname, "helper.js")`. Запустить `selfTestHelper(process.execPath, helperPath)`.
   3. Endpoint: на win32 при отсутствии `store.pipeId` создать его (8 байт hex) и сохранить. Затем `HelperServer.start()` с `getNonce` из `secrets.getOrCreateNonce()`; значение получить заранее и обновлять при `rotateNonce`.
   4. `this.addCatalogSource("clusters", catalog.entities)`.
-  5. Переписать kubeconfig всех известных кластеров (`catalog.apply` с последним списком из store). Если `account()` есть, выполнить `refresh()` без интерактива.
+  5. Переписать kubeconfig всех известных кластеров (`catalog.apply` с последним списком из store). Если `accounts()` не пуст, выполнить `refresh()` без интерактива. `armFor(accountId)` создаёт и кэширует `ArmClient` с `getToken: t => auth.getToken(ARM_SCOPE, accountId, t)`.
   6. Зарегистрировать обработчики `Main.Ipc` для каналов `IPC`. При каждом изменении статуса рассылать `statusChanged`.
-     - `signOut`: сначала `catalog.clear()`, затем `auth.signOut()` (там `clearAll`), затем `secrets.rotateNonce()`. Новый nonce сразу передаётся серверу.
+     - `addAccount`: `auth.addAccount()`, затем `refresh()`.
+     - `signInTenant(accountId, tenantId)`: `auth.signInTenant`, затем `refresh()`.
+     - `signOut(accountId)`: сначала `auth.signOut(accountId)`.
+       - Если результат `last`: `catalog.clear()`, затем `secrets.rotateNonce()`; новый nonce сразу передаётся серверу.
+       - Иначе: `refresh()`, затем `catalog.apply`. После этого удалить admin-кэш (`secrets.deleteAdmin`) у кластеров, которые пропали из списка.
      - `setOverrides`: сохранить в store, затем `catalog.apply` для этого кластера (файл перепишется, если сменился сервер).
      - `resetAdmin`: `broker.resetAdmin`. В ответе UI получает текст «takes effect after reconnect».
      - `refreshCluster`: `discovery.refreshClusterConfig`, затем `catalog.apply`.
@@ -521,8 +552,11 @@ export function registerContextMenu(deps: MenuDeps): () => void;   // возвр
   - `aksMenuItems` для `source: "local"` возвращает `[]`.
   - Для `source: "azure-aks"` с `aks-auth: "entra"` возвращает один пункт `Settings`, который вызывает `navigate("/entity/<id>/settings")`.
   - С `aks-auth: "admin"` к нему добавляется `Reset admin credentials`, который вызывает `resetAdmin(id)`.
-  - `preferences.test.tsx`: при `storage: "unavailable"` кнопки `Sign in` нет и показан текст с `--password-store`. При `account` есть кнопки `Refresh` и `Sign out`. Тенант со `state: "needs-sign-in"` показан с кнопкой `Sign in to tenant`.
-  - `azure-settings.test.tsx`: для кластера с двумя режимами есть переключатель `Entra ID / Admin`, его изменение вызывает IPC `setOverrides`. Для кластера с одним режимом переключателя нет. Если у кластера есть и `fqdn`, и `privateFqdn`, есть переключатель `Public / Private API server`, он вызывает `setOverrides({ server })`. Кнопка `Refresh cluster config` вызывает `refreshCluster`. На вкладке показаны тенант, подписка, RG, регион, версия, power state.
+  - `preferences.test.tsx`:
+    - при `storage: "unavailable"` кнопки `Add account` нет и показан текст с `--password-store`;
+    - при двух учётках — две строки, у каждой свой `Sign out`, который вызывает IPC `signOut(accountId)`; есть `Add account` и `Refresh`;
+    - тенант со `state: "needs-sign-in"` показан под своей учёткой с кнопкой `Sign in to tenant`, она вызывает `signInTenant(accountId, tenantId)`.
+  - `azure-settings.test.tsx`: для кластера с двумя режимами есть переключатель `Entra ID / Admin`, его изменение вызывает IPC `setOverrides`. Для кластера с одним режимом переключателя нет. Если у кластера есть и `fqdn`, и `privateFqdn`, есть переключатель `Public / Private API server`, он вызывает `setOverrides({ server })`. При `accountIds.length > 1` есть выбор `Account` (UPN), он вызывает `setOverrides({ accountId })`. При одной учётке выбора нет. Кнопка `Refresh cluster config` вызывает `refreshCluster`. На вкладке показаны тенант, подписка, RG, регион, версия, power state.
 - [ ] **Step 2:** Запустить `pnpm vitest run src/renderer`, ожидается FAIL.
 - [ ] **Step 3:** Реализовать:
   - `AksRenderer.appPreferences` — вкладка `Azure AKS` с компонентом `preferences.tsx` и полем client ID.
@@ -546,7 +580,8 @@ export function registerContextMenu(deps: MenuDeps): () => void;   // возвр
 - [ ] **Step 3:** Подключить кластер в режиме admin. Открыть Pods.
 - [ ] **Step 4: Проверка «нет секретов на диске».** Выполнить `rg -l "client-key-data|client-certificate-data|BEGIN RSA PRIVATE|BEGIN EC PRIVATE|refresh_token|\"secret\"" <getExtensionFileFolder> ~/.kube <userData>/lens-local-storage <userData>/*.json`. Ожидается пустой вывод.
 - [ ] **Step 5:** Перезапустить Freelens при подключённом кластере. Он переподключается (Review Focus 2). Нажать Refresh при подключённом кластере: соединение не рвётся (Review Focus 5).
-- [ ] **Step 6:** Выполнить «Sign out». Кластеры пропали из каталога, файлы `kubeconfigs/` удалены, `Credentials` пусты (видно по `keys()` через лог отладки или по отсутствию повторного входа без браузера).
+- [ ] **Step 5a:** Добавить вторую учётку в другом тенанте. Кластеры обоих тенантов видны, метка `azure-account` верная. Выйти из второй учётки: её кластеры исчезли, кластеры первой подключаются без повторного входа (Review Focus 6).
+- [ ] **Step 6:** Выполнить «Sign out» у последней учётки. Кластеры пропали из каталога, файлы `kubeconfigs/` удалены, `Credentials` пусты (видно по `keys()` через лог отладки или по отсутствию повторного входа без браузера).
 - [ ] **Step 7:** Запустить `pnpm pack:dev` и установить tarball в чистый профиль Freelens. Повторить шаги 1 и 2.
 - [ ] **Step 8:** macOS, если есть машина: шаги 1–4. Значения хранятся в Keychain.
 - [ ] **Step 9:** Commit `docs: usage and manual acceptance results`.
