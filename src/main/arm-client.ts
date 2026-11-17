@@ -126,7 +126,13 @@ export class ArmClient {
       }
       visited.add(url);
       const res = await this.request(tenantId, "GET", url);
-      const page = (await res.json()) as Page<T>;
+      let page: Page<T>;
+      try {
+        page = (await res.json()) as Page<T>;
+      } catch {
+        // The parse error quotes the body, which may be a proxy page: report the failure, not the content.
+        throw new ArmError(`ARM GET ${pathOf(url)} failed: invalid JSON response`, res.status);
+      }
       out.push(...(page.value ?? []));
       url = page.nextLink;
       if (url && !isArmUrl(url)) {
@@ -156,12 +162,16 @@ export class ArmClient {
       const retryable = netErr !== undefined || res!.status === 429 || res!.status >= 500;
       if (!retryable || attempt >= MAX_RETRIES) {
         if (netErr !== undefined) {
-          throw new ArmError(`ARM ${method} ${path} failed: network error`, 0, undefined, netErr);
+          const what = (netErr as { name?: unknown } | null)?.name === "TimeoutError" ? "timed out" : "network error";
+          throw new ArmError(`ARM ${method} ${path} failed: ${what}`, 0, undefined, netErr);
         }
         const code = await errorCode(res!);
         throw new ArmError(`ARM ${method} ${path} failed: ${res!.status}${code ? ` ${code}` : ""}`, res!.status, code);
       }
-      await this.sleep(delayMs(res, attempt, this.now()));
+      const wait = delayMs(res, attempt, this.now());
+      // An unread body keeps its connection busy until garbage collection.
+      await res?.body?.cancel().catch(() => undefined);
+      await this.sleep(wait);
     }
   }
 }

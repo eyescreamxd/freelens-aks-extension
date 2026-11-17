@@ -97,6 +97,40 @@ describe("ArmClient", () => {
     expect(calls[1].url).toContain("/subscriptions?api-version=2022-12-01");
   });
 
+  it("asks for the home-tenant token when listing tenants", async () => {
+    const { client, getToken } = setup([json(200, { value: [] })]);
+    await client.listTenants();
+    expect(getToken).toHaveBeenCalledWith(undefined);
+  });
+
+  it("bounds every request with an abort signal", async () => {
+    const { client, fetch } = setup([json(200, { value: [] })]);
+    await client.listTenants();
+    const init = fetch.mock.calls[0][1];
+    expect(init?.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it("releases the body of a response it retries", async () => {
+    const busy = json(503, { error: { code: "Busy" } });
+    const cancel = vi.spyOn(busy.body as ReadableStream, "cancel");
+    const { client } = setup([busy, json(200, { value: [] })]);
+    await client.listTenants();
+    expect(cancel).toHaveBeenCalled();
+  });
+
+  it("reports a list page that is not JSON without quoting it", async () => {
+    const { client } = setup([new Response("<html>proxy login page secret-ish</html>", { status: 200 })]);
+    const error = await client.listTenants().catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ArmError);
+    expect((error as Error).message).toBe("ARM GET /tenants failed: invalid JSON response");
+  });
+
+  it("says a request timed out rather than a generic network error", async () => {
+    const timeout = Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" });
+    const { client } = setup([timeout, timeout, timeout, timeout]);
+    await expect(client.listTenants()).rejects.toThrow("ARM GET /tenants failed: timed out");
+  });
+
   it("retries 429 honoring Retry-After", async () => {
     const { client, sleep } = setup([json(429, {}, { "Retry-After": "2" }), json(200, { value: [] })]);
     await client.listTenants();
