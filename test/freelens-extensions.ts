@@ -46,6 +46,10 @@ class LensExtensionKubeObject {
 // test that needs that behaviour sets up the reaction itself.
 class ExtensionStore<M extends object> {
   constructor(_params: { configName: string; defaults: M }) {}
+  static getInstanceOrCreate<S>(this: new () => S): S {
+    return new this();
+  }
+  loadExtension(_extension: unknown) {}
 }
 
 interface KubeObjectListLayoutProps {
@@ -77,6 +81,17 @@ function Button({ label, children, disabled, onClick }: ButtonStubProps) {
 }
 
 export const Renderer = {
+  LensExtension: class LensExtension {
+    appPreferences: unknown[] = [];
+    appPreferenceTabs: unknown[] = [];
+    entitySettings: unknown[] = [];
+  },
+  // The host's Ipc: one instance per extension, `invoke` and `listen` are spied on by the tests that need them.
+  Ipc: class Ipc {
+    static createInstance() {
+      return { invoke: vi.fn(async () => ({ ok: true })), listen: vi.fn(() => vi.fn()) };
+    }
+  },
   Component: {
     Button,
     KubeObjectListLayout,

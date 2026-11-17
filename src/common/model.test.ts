@@ -1,5 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { type AksCluster, authLabel, availableModes, selectAccount, selectAuthMode, selectServerKind } from "./model";
+import {
+  type AksCluster,
+  AZURE_CLI_CLIENT_ID,
+  authLabel,
+  availableModes,
+  isValidClientId,
+  resolveClientId,
+  selectAccount,
+  selectAuthMode,
+  selectServerKind,
+} from "./model";
 
 function cluster(partial: Partial<AksCluster> = {}): AksCluster {
   return {
@@ -77,5 +87,16 @@ describe("selectServerKind", () => {
       "private",
     );
     expect(selectServerKind(cluster({ fqdn: undefined }))).toBeUndefined();
+  });
+});
+
+describe("client ID validation", () => {
+  it("accepts a GUID and falls back to the default for anything else", () => {
+    const good = "11111111-2222-3333-4444-555555555555";
+    expect(resolveClientId(good)).toEqual({ clientId: good, invalid: false });
+    expect(resolveClientId("04B07795-8DDB-461A-BBEE-02F9E1BF7B46").invalid).toBe(false);
+    expect(resolveClientId("oops")).toEqual({ clientId: AZURE_CLI_CLIENT_ID, invalid: true });
+    expect(resolveClientId("")).toEqual({ clientId: AZURE_CLI_CLIENT_ID, invalid: true });
+    expect(isValidClientId("1111111-2222-3333-4444-555555555555")).toBe(false);
   });
 });

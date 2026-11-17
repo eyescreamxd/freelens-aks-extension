@@ -1,6 +1,19 @@
 /** Default public client ID (Azure CLI). */
 export const AZURE_CLI_CLIENT_ID = "04b07795-8ddb-461a-bbee-02f9e1bf7b46";
 
+const CLIENT_ID_PATTERN = /^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+
+/** An Entra application (client) ID is a GUID. */
+export function isValidClientId(value: string): boolean {
+  return CLIENT_ID_PATTERN.test(value);
+}
+
+/** The stored client ID if it is valid, else the default; `invalid` tells the caller to say so. */
+export function resolveClientId(stored: string): { clientId: string; invalid: boolean } {
+  if (isValidClientId(stored)) return { clientId: stored, invalid: false };
+  return { clientId: AZURE_CLI_CLIENT_ID, invalid: true };
+}
+
 export type AuthMode = "entra" | "admin";
 export type ServerKind = "public" | "private";
 

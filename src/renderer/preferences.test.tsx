@@ -25,6 +25,8 @@ const status = (overrides: Partial<AksStatus> = {}): AksStatus => ({
   ...overrides,
 });
 
+const GOOD = "11111111-2222-3333-4444-555555555555";
+
 const store = () => ({ clientId: "client-1", setClientId: vi.fn() });
 
 function renderWith(s: AksStatus) {
@@ -115,11 +117,23 @@ describe("PreferencesView", () => {
     const fake = fakeClient({ [IPC.status]: { ok: true, value: status() } });
     render(<PreferencesView client={fake.client} store={s} />);
     const input = await screen.findByLabelText("Client ID");
-    fireEvent.change(input, { target: { value: "  new-id  " } });
+    fireEvent.change(input, { target: { value: `  ${GOOD}  ` } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(s.setClientId).toHaveBeenCalledWith("new-id"));
+    await waitFor(() => expect(s.setClientId).toHaveBeenCalledWith(GOOD));
     fireEvent.change(input, { target: { value: "" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(s.setClientId).toHaveBeenLastCalledWith(AZURE_CLI_CLIENT_ID));
+  });
+
+  it("rejects a client ID that is not a GUID: error shown, Save disabled, nothing stored", async () => {
+    const s = store();
+    const fake = fakeClient({ [IPC.status]: { ok: true, value: status() } });
+    render(<PreferencesView client={fake.client} store={s} />);
+    fireEvent.change(await screen.findByLabelText("Client ID"), { target: { value: "not-a-guid" } });
+    expect(screen.getByText(/Client ID must be a GUID/)).toBeTruthy();
+    const save = screen.getByRole("button", { name: "Save" }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    fireEvent.click(save);
+    expect(s.setClientId).not.toHaveBeenCalled();
   });
 });

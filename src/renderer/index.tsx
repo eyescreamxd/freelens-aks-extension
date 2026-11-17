@@ -5,6 +5,7 @@ import { AzureSettingsView } from "./azure-settings";
 import { type AksClient, createClient } from "./client";
 import { registerContextMenu } from "./context-menu";
 import { ErrorBoundary } from "./error-boundary";
+import { isRootFrame } from "./frame";
 import { createSignInNotifier } from "./notify";
 import { PreferencesView } from "./preferences";
 
@@ -12,12 +13,6 @@ class AksIpc extends Renderer.Ipc {}
 
 export default class AksRenderer extends Renderer.LensExtension {
   private disposers: Array<() => void> = [];
-
-  // Nothing here belongs in a cluster frame: the menu, the preferences and the tab live in the root frame, and a
-  // second instance would only duplicate the notification.
-  async isEnabledForCluster(): Promise<boolean> {
-    return false;
-  }
 
   async onActivate(): Promise<void> {
     const store = AksStore.getInstanceOrCreate<AksStore>();
@@ -55,6 +50,10 @@ export default class AksRenderer extends Renderer.LensExtension {
         },
       },
     ];
+
+    // The host activates the extension in every cluster frame too; the menu and notifications belong to the root
+    // frame only, or each open cluster would repeat them.
+    if (!isRootFrame()) return;
 
     const notifier = createSignInNotifier((message) => Renderer.Component.Notifications.info(message));
     this.disposers.push(client.listen(IPC.statusChanged, (status) => notifier(status as AksStatus)));

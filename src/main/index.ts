@@ -4,6 +4,7 @@ import path from "node:path";
 import { Common, Main } from "@freelensapp/extensions";
 import { safeStorage, shell } from "electron";
 import { type AksStatus, IPC } from "../common/ipc";
+import { resolveClientId } from "../common/model";
 import { AksStore } from "../common/store";
 import { ArmClient } from "./arm-client";
 import { ARM_SCOPE, AuthService } from "./auth";
@@ -20,6 +21,8 @@ import { SecretStore } from "./secret-store";
 import { installHelper, selfTestHelper } from "./self-test";
 
 import type { CredentialsLike } from "./secret-store";
+
+const INVALID_CLIENT_ID_NOTICE = "Invalid client ID in settings; using the default";
 
 class AksIpc extends Main.Ipc {}
 
@@ -103,8 +106,9 @@ export default class AksMain extends Main.LensExtension {
     let nonce = await secrets.getOrCreateNonce();
     let endpoint: string | undefined;
 
+    const resolved = resolveClientId(store.clientId);
     const auth = new AuthService({
-      clientId: store.clientId,
+      clientId: resolved.clientId,
       secrets,
       openBrowser: openInBrowser,
       getOrder: () => store.accountOrder,
@@ -213,7 +217,11 @@ export default class AksMain extends Main.LensExtension {
       controller.update({
         endpoint: "ok",
         // The catalog apply below rewrites every kubeconfig with the new endpoint.
-        notice: opened.reassigned ? "The credential endpoint was reassigned; kubeconfigs were rewritten" : undefined,
+        notice: opened.reassigned
+          ? "The credential endpoint was reassigned; kubeconfigs were rewritten"
+          : resolved.invalid
+            ? INVALID_CLIENT_ID_NOTICE
+            : undefined,
       });
     } catch (error) {
       Common.logger.warn(`[AKS-CONNECTOR]: the credential endpoint did not start: ${errorMessage(error)}`);

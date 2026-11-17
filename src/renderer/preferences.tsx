@@ -2,7 +2,7 @@ import { Renderer } from "@freelensapp/extensions";
 import { observer } from "mobx-react";
 import { useState } from "react";
 import { type AksStatus, IPC } from "../common/ipc";
-import { AZURE_CLI_CLIENT_ID, type DiscoveryAccount, type TenantStatus } from "../common/model";
+import { AZURE_CLI_CLIENT_ID, type DiscoveryAccount, isValidClientId, type TenantStatus } from "../common/model";
 import { useCall, useStatus } from "./hooks";
 import { errorStyle, mutedStyle, rowStyle, warningStyle } from "./ui";
 
@@ -88,6 +88,7 @@ function AccountRow({
 function ClientIdField({ store }: { store: ClientIdStore }) {
   const [value, setValue] = useState(store.clientId);
   const effective = value.trim() === "" ? AZURE_CLI_CLIENT_ID : value.trim();
+  const valid = isValidClientId(effective);
   return (
     <div>
       <h4>Client ID</h4>
@@ -101,13 +102,14 @@ function ClientIdField({ store }: { store: ClientIdStore }) {
         />
         <Button
           label="Save"
-          disabled={effective === store.clientId}
+          disabled={!valid || effective === store.clientId}
           onClick={() => {
             store.setClientId(effective);
             setValue(effective);
           }}
         />
       </div>
+      {!valid && <div style={errorStyle}>Client ID must be a GUID, e.g. {AZURE_CLI_CLIENT_ID}</div>}
       <div style={mutedStyle}>
         Application (public client) ID used to sign in. Defaults to Azure CLI. Takes effect after Freelens restarts.
       </div>
