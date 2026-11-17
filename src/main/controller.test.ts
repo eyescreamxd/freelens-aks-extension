@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { selectAccount } from "../common/model";
 import { AksController, errorMessage } from "./controller";
 
 import type { AksCluster, DiscoveryAccount } from "../common/model";
@@ -372,13 +373,38 @@ describe("AksController incomplete listings", () => {
     expect(onClustersRemoved).not.toHaveBeenCalled();
   });
 
-  it("keeps a failed account on a cluster that another account still lists", async () => {
+  it("keeps a failed account on a cluster another account lists, after the listing account", async () => {
     const { controller, store } = setup([
       { clusters: [withAccounts("k1", ["a", "b"])], accounts: [account("a"), account("b")] },
       {
         clusters: [withAccounts("k1", ["b"])],
         accounts: [account("a"), account("b")],
         incomplete: [{ accountId: "a" }],
+      },
+    ]);
+    await controller.refresh();
+    await controller.refresh();
+    expect(store.clusters.k1.accountIds).toEqual(["b", "a"]);
+    expect(selectAccount(store.clusters.k1)).toBe("b");
+  });
+
+  it("keeps the stored order when no listing failed", async () => {
+    const { controller, store } = setup([
+      { clusters: [withAccounts("k1", ["a", "b"])], accounts: [account("a"), account("b")] },
+      { clusters: [withAccounts("k1", ["a", "b"])], accounts: [account("a"), account("b")], incomplete: [] },
+    ]);
+    await controller.refresh();
+    await controller.refresh();
+    expect(store.clusters.k1.accountIds).toEqual(["a", "b"]);
+  });
+
+  it("keeps a gap account first when it listed the cluster anyway", async () => {
+    const { controller, store } = setup([
+      { clusters: [withAccounts("k1", ["a", "b"], "t1")], accounts: [account("a"), account("b")] },
+      {
+        clusters: [withAccounts("k1", ["a", "b"], "t1")],
+        accounts: [account("a"), account("b")],
+        incomplete: [{ accountId: "a", tenantId: "t1" }],
       },
     ]);
     await controller.refresh();

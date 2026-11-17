@@ -40,9 +40,13 @@ export function mergeIncomplete(
       next[key] = { ...before, accountIds: unknown };
       continue;
     }
-    // Keep the stored sign-in order: the accounts that listed it now, plus the ones whose listing failed.
-    const accountIds = before.accountIds.filter((id) => now.accountIds.includes(id) || unknown.includes(id));
-    for (const id of now.accountIds) if (!accountIds.includes(id)) accountIds.push(id);
+    // The stored sign-in order applies among the accounts that listed the cluster; accounts kept only by a gap go
+    // last until their listing succeeds, so the connecting account is one known to see it.
+    const accountIds = [
+      ...before.accountIds.filter((id) => now.accountIds.includes(id)),
+      ...now.accountIds.filter((id) => !before.accountIds.includes(id)),
+      ...unknown.filter((id) => !now.accountIds.includes(id)),
+    ];
     next[key] = { ...now, accountIds };
   }
   return next;
