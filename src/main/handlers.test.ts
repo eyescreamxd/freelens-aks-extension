@@ -2,8 +2,10 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { stringify } from "yaml";
 import { type AksStatus, IPC } from "../common/ipc";
 import { NeedsSignInError } from "./auth";
+import { CredentialBroker } from "./broker";
 import { AksCatalog } from "./catalog";
 import { AksController } from "./controller";
 import {
@@ -15,6 +17,7 @@ import {
   RESET_ADMIN_NOTE,
 } from "./handlers";
 import { KubeconfigWriter } from "./kubeconfig";
+import { type CredentialsLike, SecretStore } from "./secret-store";
 
 import type { AksCluster, ClusterOverrides } from "../common/model";
 import type { DiscoveryResult } from "./discovery";
@@ -99,6 +102,14 @@ function setup(over: { signOut?: { last: boolean } } = {}) {
       invalidateAll: vi.fn(() => {
         calls.push("invalidateAll");
       }),
+      withAdminWritesBlocked: async <T>(task: () => Promise<T>): Promise<T> => {
+        calls.push("blockAdmin");
+        try {
+          return await task();
+        } finally {
+          calls.push("unblockAdmin");
+        }
+      },
     },
     catalog: { clear: vi.fn(log("catalog.clear")) },
     secrets: {
@@ -143,13 +154,15 @@ describe("createHandlers", () => {
   it("signOut of the last account clears the catalog, then rotates the nonce and hands it to the server", async () => {
     const { handlers, deps, calls, store } = setup({ signOut: { last: true } });
     await expect(handlers.signOut("a")).resolves.toMatchObject({ ok: true });
-    expect(calls.slice(0, 6)).toEqual([
+    expect(calls).toEqual([
       "exclusive",
-      "invalidateAll",
+      "blockAdmin",
       "signOut",
       "catalog.clear",
       "rotateNonce",
       "setNonce",
+      "cleanupOrphans",
+      "unblockAdmin",
     ]);
     expect(deps.setNonce).toHaveBeenCalledWith("f".repeat(64));
     expect(store.clusters).toEqual({});
@@ -167,11 +180,12 @@ describe("createHandlers", () => {
     await expect(handlers.signOut("a")).resolves.toMatchObject({ ok: true });
     expect(calls).toEqual([
       "exclusive",
-      "invalidateAll",
+      "blockAdmin",
       "signOut",
       "dropAccount:a",
       "deleteAdmin:k2",
       "applyAll",
+      "unblockAdmin",
       "refreshAfterChange",
     ]);
     expect(deps.catalog.clear).not.toHaveBeenCalled();
@@ -381,7 +395,7 @@ describe("last sign-out against a refresh in flight", () => {
           signOut: vi.fn(async () => ({ last: true })),
         },
         discovery: { refreshClusterConfig: vi.fn() },
-        broker: { resetAdmin: vi.fn(), invalidateAll: vi.fn() },
+        broker: { resetAdmin: vi.fn(), invalidateAll: vi.fn(), withAdminWritesBlocked: (task) => task() },
         catalog,
         secrets: { rotateNonce: async () => "r".repeat(64), deleteAdmin: vi.fn() },
         store,
@@ -409,5 +423,101 @@ describe("last sign-out against a refresh in flight", () => {
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("sign-out against an admin fetch that starts while it runs", () => {
+  const adminCluster = { ...cluster("k1"), aadManaged: false };
+  const adminKubeconfig = Buffer.from(
+    stringify({
+      clusters: [{ name: "c", cluster: { server: "https://k1:443", "certificate-authority-data": "" } }],
+      users: [{ name: "u", user: { token: "adm-tok" } }],
+    }),
+  ).toString("base64");
+
+  function raceSetup() {
+    const values = new Map<string, string>();
+    const creds: CredentialsLike = {
+      isAvailable: async () => true,
+      get: async (k) => values.get(k),
+      set: async (k, v) => void values.set(k, v),
+      delete: async (k) => void values.delete(k),
+      keys: async () => [...values.keys()],
+    };
+    const secrets = new SecretStore(creds);
+    let release!: () => void;
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const listAdminCredential = vi.fn(async () => {
+      await gate;
+      return adminKubeconfig;
+    });
+    const broker = new CredentialBroker({
+      auth: { getToken: vi.fn() },
+      armFor: () => ({ listAdminCredential }),
+      secrets,
+      getCluster: (k) => (k === "k1" ? adminCluster : undefined),
+      getOverrides: () => undefined,
+      getInfo: () => ({ endpoints: { public: { server: "https://k1:443", certificateAuthorityData: "" } } }),
+      onNeedsSignIn: vi.fn(),
+    });
+    const { deps } = setup({ signOut: { last: true } });
+    return { values, secrets, broker, deps, listAdminCredential, release };
+  }
+
+  it("leaves no admin secret when the fetch resolves after the sign-out returned", async () => {
+    const s = raceSetup();
+    let pending: Promise<unknown> | undefined;
+    const handlers = createHandlers({
+      ...s.deps,
+      broker: s.broker,
+      secrets: s.secrets,
+      auth: {
+        ...s.deps.auth,
+        signOut: vi.fn(async () => {
+          // A kubectl exec arrives after the sign-out began but before the keys are deleted.
+          pending = s.broker.resolve("k1").catch(() => undefined);
+          // Long enough for an unguarded fetch to reach ARM.
+          await new Promise((r) => setTimeout(r, 5));
+          await s.secrets.clearAll();
+          return { last: true };
+        }),
+      },
+    });
+
+    await expect(handlers.signOut("a")).resolves.toMatchObject({ ok: true });
+    s.release();
+    await pending;
+    await s.secrets.drain();
+
+    expect([...s.values.keys()].filter((k) => k.startsWith("admin."))).toEqual([]);
+  });
+
+  it("leaves no admin secret when the fetch resolves between the key deletion and the end of the sign-out", async () => {
+    const s = raceSetup();
+    let pending: Promise<unknown> | undefined;
+    const handlers = createHandlers({
+      ...s.deps,
+      broker: s.broker,
+      secrets: s.secrets,
+      auth: {
+        ...s.deps.auth,
+        signOut: vi.fn(async () => {
+          pending = s.broker.resolve("k1").catch(() => undefined);
+          // Long enough for an unguarded fetch to reach ARM.
+          await new Promise((r) => setTimeout(r, 5));
+          await s.secrets.clearAll();
+          s.release();
+          await pending;
+          return { last: true };
+        }),
+      },
+    });
+
+    await expect(handlers.signOut("a")).resolves.toMatchObject({ ok: true });
+    await s.secrets.drain();
+
+    expect([...s.values.keys()].filter((k) => k.startsWith("admin."))).toEqual([]);
   });
 });

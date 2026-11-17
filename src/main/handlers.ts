@@ -31,7 +31,7 @@ export interface HandlerDeps {
   >;
   auth: Pick<AuthService, "addAccount" | "signInTenant" | "signOut">;
   discovery: Pick<DiscoveryService, "refreshClusterConfig">;
-  broker: Pick<CredentialBroker, "resetAdmin" | "invalidateAll">;
+  broker: Pick<CredentialBroker, "resetAdmin" | "invalidateAll" | "withAdminWritesBlocked">;
   catalog: Pick<AksCatalog, "clear">;
   secrets: Pick<SecretStore, "rotateNonce" | "deleteAdmin">;
   store: {
@@ -150,27 +150,28 @@ export function createHandlers(deps: HandlerDeps): AksHandlers {
       run(async () => {
         if (!isNonEmptyString(accountId)) throw new Error("Invalid arguments");
         // Exclusive: a refresh that read the accounts before the sign-out must not bring them back.
-        const last = await controller.exclusive(async () => {
-          // No admin fetch in flight may write its secret back after the keys are deleted below.
-          deps.broker.invalidateAll();
-          const { last } = await deps.auth.signOut(accountId);
-          deps.forgetAccount(accountId);
-          if (last) {
-            store.setClusters({});
-            // Removal only: works without a nonce, which signOut has just deleted with all other secrets.
-            await deps.catalog.clear();
-            deps.setNonce(await deps.secrets.rotateNonce());
-            await controller.cleanupOrphans();
-            controller.update({ accounts: [] });
+        const last = await controller.exclusive(() =>
+          // No admin fetch, in flight or starting meanwhile, may write its secret back after the keys are deleted.
+          deps.broker.withAdminWritesBlocked(async () => {
+            const { last } = await deps.auth.signOut(accountId);
+            deps.forgetAccount(accountId);
+            if (last) {
+              store.setClusters({});
+              // Removal only: works without a nonce, which signOut has just deleted with all other secrets.
+              await deps.catalog.clear();
+              deps.setNonce(await deps.secrets.rotateNonce());
+              await controller.cleanupOrphans();
+              controller.update({ accounts: [] });
+              return last;
+            }
+            controller.dropAccount(accountId);
+            // Local first, so a failing refresh below cannot leave the account's clusters or admin cache usable.
+            const revoked = pruneAccount(accountId);
+            for (const key of revoked) await deps.secrets.deleteAdmin(key);
+            await controller.applyAll();
             return last;
-          }
-          controller.dropAccount(accountId);
-          // Local first, so a failing refresh below cannot leave the account's clusters or admin cache usable.
-          const revoked = pruneAccount(accountId);
-          for (const key of revoked) await deps.secrets.deleteAdmin(key);
-          await controller.applyAll();
-          return last;
-        });
+          }),
+        );
         if (last) return;
         // The refresh stores the clusters the other accounts still see, applies the catalog and drops the admin
         // cache of the clusters that vanished.

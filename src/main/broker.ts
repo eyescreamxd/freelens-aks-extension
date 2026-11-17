@@ -57,6 +57,8 @@ export class CredentialBroker {
   private epoch = 0;
   /** Bumped per cluster by resetAdmin(). */
   private readonly generations = new Map<string, number>();
+  /** Above zero while withAdminWritesBlocked() runs a task: no admin secret is stored or handed out. */
+  private blocked = 0;
 
   constructor(private readonly deps: CredentialBrokerDeps) {}
 
@@ -93,8 +95,30 @@ export class CredentialBroker {
     this.inflight.clear();
   }
 
+  /**
+   * Runs `task` (a sign-out) so that no admin secret is stored or handed out from before it starts until after it
+   * ends: fetches in flight, and fetches that start while it runs, neither cache nor answer. Without this, a fetch
+   * starting after an invalidateAll() but finishing after the task deleted the keys would write its secret back.
+   */
+  async withAdminWritesBlocked<T>(task: () => Promise<T>): Promise<T> {
+    this.invalidateAll();
+    this.blocked++;
+    try {
+      return await task();
+    } finally {
+      this.blocked--;
+      // A fetch that started while blocked captured a generation that this bump makes stale.
+      this.invalidateAll();
+    }
+  }
+
   private generationOf(key: string): string {
     return `${this.epoch}:${this.generations.get(key) ?? 0}`;
+  }
+
+  /** True when a reset, sign-out or deactivation came after `generation` was taken, or one is running now. */
+  private isStale(key: string, generation: string): boolean {
+    return this.blocked > 0 || this.generationOf(key) !== generation;
   }
 
   private async entra(cluster: AksCluster, accountId: string): Promise<ExecCredentialStatus> {
@@ -134,6 +158,8 @@ export class CredentialBroker {
   ): Promise<ExecCredentialStatus> {
     const generation = this.generationOf(key);
     const cached = await this.deps.secrets.getAdmin(key);
+    // A reset queued its delete behind this read: the secret it read is the one being removed.
+    if (this.isStale(key, generation)) throw new Error(RESET_DURING_FETCH);
     if (cached && isUsable(cached)) {
       if (cached.clientCertificateData === undefined) return toStatus(cached, undefined);
       const expiry = certExpiry(cached.clientCertificateData);
@@ -150,7 +176,7 @@ export class CredentialBroker {
     if (!isUsable(secret)) throw new Error("Cluster admin credential contains no usable credential");
     // Checked and queued in one synchronous step: a reset or sign-out after this point is queued behind the write in
     // SecretStore and removes it; one before it means this secret must be neither stored nor handed out.
-    if (this.generationOf(key) !== generation) throw new Error(RESET_DURING_FETCH);
+    if (this.isStale(key, generation)) throw new Error(RESET_DURING_FETCH);
     await this.deps.secrets.setAdmin(key, secret);
     const expiry = secret.clientCertificateData === undefined ? undefined : certExpiry(secret.clientCertificateData);
     return toStatus(secret, expiry);

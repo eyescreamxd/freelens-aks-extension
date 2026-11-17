@@ -64,7 +64,16 @@ const okInfo: ClusterInfo = {
   endpoints: { public: { server: "https://pub.example:443", certificateAuthorityData: "x" } },
 };
 
-function setup(opts: { c?: Partial<AksCluster>; o?: ClusterOverrides; info?: ClusterInfo; now?: Date } = {}) {
+function setup(
+  opts: {
+    c?: Partial<AksCluster>;
+    o?: ClusterOverrides;
+    info?: ClusterInfo;
+    now?: Date;
+    /** Awaited inside every cache read, to interleave a reset with it. */
+    beforeGet?: () => Promise<void>;
+  } = {},
+) {
   const store = new Map<string, AdminSecret>();
   const getToken = vi.fn(async () => ({ token: "entra-tok", expiresOn: new Date("2030-01-01T00:00:00Z") }));
   const listAdminCredential = vi.fn(async () => kubeconfigB64());
@@ -75,7 +84,10 @@ function setup(opts: { c?: Partial<AksCluster>; o?: ClusterOverrides; info?: Clu
     auth: { getToken },
     armFor,
     secrets: {
-      getAdmin: async (k) => store.get(k),
+      getAdmin: async (k) => {
+        await opts.beforeGet?.();
+        return store.get(k);
+      },
       setAdmin: async (k, s) => void store.set(k, s),
       deleteAdmin: async (k) => void store.delete(k),
     },
@@ -282,6 +294,48 @@ describe("CredentialBroker admin", () => {
     release();
     await stale;
     // The fresh fetch cached its secret; the stale one did not overwrite or remove it.
+    expect(s.store.has("k1")).toBe(true);
+  });
+
+  it("does not hand out a cached secret whose read was overtaken by resetAdmin", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const s = setup({ ...admin, beforeGet: () => gate });
+    s.store.set("k1", { token: "cached-adm-tok" });
+    const pending = s.broker.resolve("k1");
+    await s.broker.resetAdmin("k1");
+    release();
+    await expect(pending).rejects.toThrow("Admin credentials were reset");
+    expect(s.listAdminCredential).not.toHaveBeenCalled();
+    expect(s.store.has("k1")).toBe(false);
+  });
+
+  it("neither caches nor answers while withAdminWritesBlocked runs, nor for a fetch begun inside it", async () => {
+    const s = setup(admin);
+    s.store.set("k1", { token: "cached-adm-tok" });
+    const release = gatedFetch(s);
+    const before = s.broker.resolve("k1");
+    let during: Promise<unknown> | undefined;
+    await s.broker.withAdminWritesBlocked(async () => {
+      s.store.clear(); // the sign-out deletes every key
+      during = s.broker.resolve("k1");
+      await expect(during).rejects.toThrow("Admin credentials were reset");
+    });
+    await expect(before).rejects.toThrow("Admin credentials were reset");
+    release();
+    expect(s.store.size).toBe(0);
+  });
+
+  it("serves admin requests again once withAdminWritesBlocked returns, even when its task failed", async () => {
+    const s = setup(admin);
+    await expect(
+      s.broker.withAdminWritesBlocked(async () => {
+        throw new Error("sign-out failed");
+      }),
+    ).rejects.toThrow("sign-out failed");
+    await expect(s.broker.resolve("k1")).resolves.toMatchObject({ token: "adm-tok" });
     expect(s.store.has("k1")).toBe(true);
   });
 });
