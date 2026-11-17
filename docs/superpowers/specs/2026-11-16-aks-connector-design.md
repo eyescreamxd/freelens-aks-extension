@@ -137,6 +137,10 @@ freelens-k8s-proxy ──exec──► helper.js ──IPC──► HelperServer
 - Кэш MSAL сохраняется через `ICachePlugin` в `Credentials`. Если сериализованный
   кэш больше 64 KiB, он делится на части под ключами `msal.cache.0..N` + `msal.cache.count`
   (точная схема — решение исполнителя). Ключи не содержат имён пользователей и тенантов.
+  Части считаются в байтах UTF-8 (имена тенантов бывают кириллицей). Записи сериализуются:
+  кэш читается один раз, записи идут цепочкой, порядок — части, count, удаление хвоста;
+  нечитаемый кэш = пустой (повторный вход). Параллельные запросы токенов при обновлении
+  иначе портили бы кэш.
 - Выход из последней учётки: удаление всех ключей плагина в `Credentials`, всех kubeconfig
   плагина, очистка источника каталога, перевыпуск nonce.
 - `Credentials.isAvailable() === false` → вход не предлагается, UI объясняет причину
@@ -158,7 +162,14 @@ freelens-k8s-proxy ──exec──► helper.js ──IPC──► HelperServer
   - Managed Entra отсутствует и локальные учётки разрешены → **admin**.
   - Managed Entra и локальные учётки разрешены → по умолчанию **entra**; у кластера
     можно вручную переключить на admin (выбор хранится в `ExtensionStore` — не секрет).
-  - `disableLocalAccounts` и нет managed Entra → «подключение невозможно», кластер виден, но отключён.
+  - `disableLocalAccounts` и нет managed Entra → «подключение невозможно».
+  - «Подключение невозможно» и «нет доступа к конфигу»: кластер виден с меткой
+    `aks-auth: unavailable`, при подключении помощник печатает причину. Показать кластер
+    отключённым нельзя: хост всегда выставляет `status.enabled = true`
+    (`main/cluster/manager.ts`, `updateEntityStatus`). Поэтому у каждой сущности есть
+    exec-kubeconfig; без кэшированного endpoint сервер — `https://<ARM fqdn>:443` без CA.
+- Список кластеров сохраняется в `ExtensionStore` после каждого обновления: при старте
+  каталог, брокер и вкладка «Azure» работают сразу, до сетевого обновления.
 - Сервер и CA *(решение пользователя: один раз на кластер)*: CA нет в свойствах ARM,
   поэтому `listClusterUserCredential` вызывается **один раз** — при первом обнаружении
   кластера — и повторно только по действию «Обновить конфиг кластера». Из ответа берутся
@@ -184,22 +195,30 @@ freelens-k8s-proxy ──exec──► helper.js ──IPC──► HelperServer
   exec:
     apiVersion: client.authentication.k8s.io/v1
     command: <process.execPath Freelens>
-    args: [<путь к helper.js плагина>, --cluster, <clusterKey>]
+    args: [<данные плагина>/bin/helper.js, --cluster, <clusterKey>]
     env:
       - { name: ELECTRON_RUN_AS_NODE, value: "1" }
+      - { name: NODE_OPTIONS, value: "" }   # прокси передаёт весь env Freelens
       - { name: FREELENS_AKS_ENDPOINT, value: <pipe/socket> }
       - { name: FREELENS_AKS_NONCE, value: <nonce сессии> }
     interactiveMode: Never
     provideClusterInfo: false
   ```
 
+- Имена cluster, context и user и `current-context` равны `clusterKey`.
+- `helper.js` при активации копируется в стабильный `<данные плагина>/bin/helper.js`
+  (только если байты изменились): каталог установки tarball содержит версию и удаляется
+  при обновлении плагина, а подключённые кластеры должны пережить обновление.
 - Файлы перезаписываются при каждой активации плагина (путь к Freelens и плагину,
-  endpoint и nonce могут измениться) — атомарно (temp + rename).
+  endpoint и nonce могут измениться) — атомарно (temp + rename), только при изменении содержимого.
 - ID сущности каталога стабилен: производная от ARM resource ID (например, sha256),
   чтобы настройки Freelens для кластера сохранялись между обновлениями.
-- *(решение координатора)* Адрес сервера: как у `az aks get-credentials` по умолчанию —
-  публичный FQDN, если он есть; у private-кластера без публичного FQDN — private FQDN.
-  У кластера в меню можно переключить public/private, выбор в `ExtensionStore`.
+- *(решение координатора)* Адрес сервера по умолчанию — публичный FQDN, если он есть;
+  у private-кластера без публичного FQDN — private FQDN. Это отличается от `az aks
+  get-credentials`, который для private-кластера берёт private FQDN (публичный — с
+  `--public-fqdn`): публичный адрес работает без VPN и private DNS. Во вкладке «Azure»
+  можно переключить public/private, выбор в `ExtensionStore`. Сервер другого вида строится
+  из `fqdn`/`privateFQDN` ARM с тем же CA, без повторного вызова credential.
 - *(решение координатора)* Кластеры, уже добавленные пользователем из `~/.kube/config`,
   плагин не трогает: дубли допустимы, чужие файлы не изменяются.
 - Удаление пропавшего кластера (проверено по коду хоста). Встроенная синхронизация
@@ -238,10 +257,19 @@ freelens-k8s-proxy ──exec──► helper.js ──IPC──► HelperServer
   аргументы и env, подключается к endpoint, отправляет `{nonce, clusterKey}`,
   печатает в stdout `ExecCredential` (`client.authentication.k8s.io/v1`), код 0.
   При ошибке — понятное сообщение в stderr и ненулевой код; таймаут ответа ~60 с.
-- HelperServer: named pipe на Windows (`\\.\pipe\freelens-aks-<random>`), unix socket
-  в каталоге `0700` на macOS/Linux. Запрос без верного nonce или с неизвестным
-  `clusterKey` отклоняется. Nonce нужен, потому что ACL named pipe по умолчанию даёт
-  чтение Everyone.
+- HelperServer: named pipe на Windows (`\\.\pipe\freelens-aks-<endpointId>`), unix socket
+  `<base>/flaks-<endpointId>/s.sock` на macOS/Linux, где `<base>` — `$XDG_RUNTIME_DIR`
+  (Linux, если задан) или `os.tmpdir()`. Каталог данных плагина не подходит: он заканчивается
+  64-символьным хешем, и путь превышает лимит `sun_path` (104 байта на macOS). Каталог
+  создаётся `0700` и проверяется `lstat` (не symlink, свой uid, `0700`), путь длиннее
+  100 байт отклоняется. Watchdog раз в 5 минут восстанавливает socket, если его удалил
+  очиститель temp. Запрос без верного nonce или с неизвестным `clusterKey` отклоняется.
+  Nonce нужен, потому что ACL named pipe по умолчанию даёт чтение Everyone.
+- Занятый endpoint (`EADDRINUSE`; libuv создаёт первый экземпляр pipe с
+  `FILE_FLAG_FIRST_PIPE_INSTANCE`) → новый `endpointId`, перезапись kubeconfig, событие в
+  статусе. Захват имени pipe до старта Freelens даёт только отказ в обслуживании или
+  подставной credential без MITM (сервер и CA — из kubeconfig); HMAC-рукопожатие не
+  требуется в рамках модели угроз п. 3.
 - *(решение координатора)* Endpoint и nonce **стабильны между активациями**: создаются
   один раз, nonce хранится в `Credentials`, имя endpoint — в `ExtensionStore`. Так прокси,
   запущенный до перезагрузки плагина (hot reload, disable/enable, автоподключение при
@@ -252,16 +280,20 @@ freelens-k8s-proxy ──exec──► helper.js ──IPC──► HelperServer
   анти-целей он не считается. «Выйти» перевыпускает nonce.
 - CredentialBroker:
   - **entra**: `acquireTokenSilent` (AKS scope, authority тенанта кластера) →
-    `status.token` + `expirationTimestamp`. Если нужен интерактив — ошибка
+    `status.token` + `expirationTimestamp` (если MSAL вернул `expiresOn: null` — now + 5 мин). Если нужен интерактив — ошибка
     «войдите заново» и уведомление в UI; помощник интерактив не запускает.
   - **admin**: если в кэше `Credentials` нет кредов кластера — `listClusterAdminCredential`;
     сохранить в `Credentials` (ключ `admin.<sha256(resourceId)>`); вернуть
     `clientCertificateData`/`clientKeyData` и/или `token` из admin kubeconfig.
-    `expirationTimestamp` — из срока сертификата, если он доступен.
-  - Брокер не видит ответов API-сервера (их видит client-go в прокси), поэтому
-    автоматического сброса по 401/403 нет. Admin-сертификат живёт ~2 года, client-go
-    держит его до конца жизни прокси. Сброс admin-кэша — по «Сбросить admin-креды» и при
-    обновлении конфига кластера; вступает в силу после переподключения (UI так и говорит).
+    `expirationTimestamp` — из срока сертификата, если он доступен. Кэш, который истёк или
+    истекает в течение часа, считается отсутствующим (иначе client-go бесконечно получал бы
+    тот же просроченный сертификат).
+  - Брокер не видит ответов API-сервера (их видит client-go в прокси). client-go при 401
+    вызывает помощника снова, но брокер отдаст тот же кэш: автоматического сброса по
+    401/403 нет, эвристик по времени тоже. После `az aks rotate-certs` меняется и CA, поэтому
+    TLS падает раньше 401, и восстановление всё равно идёт через «Обновить конфиг кластера»,
+    который сбрасывает и admin-кэш. Отдельно — «Сбросить admin-креды». Оба вступают в силу
+    после переподключения (UI так и говорит).
 - Запуск через `ELECTRON_RUN_AS_NODE`: сейчас fuse RunAsNode во Freelens не отключён,
   но это не контракт. При активации плагин проверяет запуск помощника (`--self-test`)
   и при неудаче показывает ошибку. Запасной путь (вне текущего объёма) — собственный
@@ -291,7 +323,8 @@ freelens-k8s-proxy ──exec──► helper.js ──IPC──► HelperServer
 
 - Unit-тесты (Vitest из шаблона): выбор режима по метаданным; генерация kubeconfig
   (нет секретов, верный exec); протокол помощника (nonce, неизвестный кластер, таймаут);
-  брокер (кэш admin, сброс после 401); разбиение кэша MSAL под лимит 64 KiB;
+  брокер (кэш admin, перезапрос при истечении, сброс по «Обновить конфиг кластера»);
+  разбиение кэша MSAL под лимит 64 KiB в байтах UTF-8 и сериализация записей;
   обнаружение с пагинацией, 429 и частичными отказами — на фейковом `fetch`.
 - Проверка «нет секретов на диске»: после подключения в обоих режимах поиск по каталогу
   данных плагина и `~/.kube` на `client-key-data`, `token`, refresh token.

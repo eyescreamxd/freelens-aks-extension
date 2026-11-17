@@ -30,11 +30,22 @@
 - Несколько учёток Entra в одном кэше MSAL. Учётку идентифицирует `homeAccountId`. Кластер, видимый из нескольких учёток, — одна сущность. Учётка подключения: переопределение, если оно в списке видящих учёток, иначе первая по порядку входа. Ключи `Credentials` не содержат UPN и `homeAccountId`.
 - `metadata.source` сущностей — `"azure-aks"`. Метки каталога: `azure-account` (UPN учётки подключения), `azure-tenant`, `azure-subscription`, `azure-resource-group`, `azure-region`, `aks-auth` (`entra` | `entra-azure-rbac` | `admin` | `unavailable`), `aks-private` (`true` | `false`), `aks-power-state`.
 - Kubeconfig лежит в `<getExtensionFileFolder()>/kubeconfigs/<tenantId>/<clusterKey>.yaml`, где `clusterKey` = `sha256(resourceId.toLowerCase())` в hex. Права: файл `0600`, каталоги `0700` (на POSIX). Запись атомарная: temp-файл, затем rename. Файл перезаписывается только при изменении содержимого.
-- Exec в kubeconfig: `apiVersion: client.authentication.k8s.io/v1`, `interactiveMode: Never`, `provideClusterInfo: false`. В env передаются `ELECTRON_RUN_AS_NODE=1`, `FREELENS_AKS_ENDPOINT` и `FREELENS_AKS_NONCE`.
-- Endpoint: `\\.\pipe\freelens-aks-<16 hex>` на Windows, `<getExtensionFileFolder()>/run/helper.sock` в каталоге `0700` на POSIX. Endpoint и nonce (32 байта, hex) создаются один раз. Nonce хранится в `Credentials` (`helper.nonce`), endpoint на Windows — в `ExtensionStore`. «Выйти» перевыпускает nonce.
+- Exec в kubeconfig: `apiVersion: client.authentication.k8s.io/v1`, `interactiveMode: Never`, `provideClusterInfo: false`. В env передаются `ELECTRON_RUN_AS_NODE=1`, `NODE_OPTIONS=""`, `FREELENS_AKS_ENDPOINT` и `FREELENS_AKS_NONCE`. Имена cluster, context и user равны `clusterKey`, `current-context` тоже равен `clusterKey`.
+- Путь к помощнику в kubeconfig — `<getExtensionFileFolder()>/bin/helper.js`, стабильная копия `dist/helper.js`. Каталог установки tarball содержит версию и удаляется при обновлении плагина, поэтому ссылаться на него нельзя.
+- Endpoint строится из `endpointId` (16 hex), который хранится в `AksStore` и одинаков для обеих платформ.
+  - Windows: `\\.\pipe\freelens-aks-<endpointId>`.
+  - POSIX: `<base>/flaks-<endpointId>/s.sock`. `<base>` — `$XDG_RUNTIME_DIR` на Linux, если переменная задана, иначе `os.tmpdir()`.
+  - Каталог создаётся с правами `0700`, затем проверяется через `lstat`: настоящий каталог (не symlink), владелец — текущий uid, права `0700`. Если проверка не прошла, создаётся новый `endpointId` и kubeconfig переписываются.
+  - Путь длиннее 100 байт отклоняется: лимит `sun_path` — 104 байта на macOS и 108 на Linux.
+  - Если `listen` вернул `EADDRINUSE`, создаётся новый `endpointId`, kubeconfig переписываются, событие отражается в статусе.
+  - Watchdog раз в 5 минут проверяет, что socket-файл на месте, и при пропаже повторяет `listen`: системные очистители temp удаляют старые файлы.
+- Nonce (32 байта, hex) создаётся один раз и хранится в `Credentials` (`helper.nonce`). «Выйти» из последней учётки перевыпускает nonce.
 - Helper повторяет подключение к endpoint до 30 с и ждёт ответа до 60 с. При ошибке пишет сообщение в stderr и завершается с кодом 1.
-- `listClusterUserCredential` вызывается один раз на кластер: при первом обнаружении и по «Обновить конфиг кластера». Сервер и CA кэшируются в `ExtensionStore`. Всё остальное из ответа отбрасывается в памяти.
-- Admin-креды запрашиваются только из брокера в момент exec. Они кэшируются в `Credentials` под ключом `admin.<clusterKey>`. Автоматического сброса по 401/403 нет.
+- `listClusterUserCredential` вызывается один раз на кластер: при первом обнаружении и по «Обновить конфиг кластера». Из ответа берутся сервер и CA, они кэшируются в `ExtensionStore`. Всё остальное из ответа отбрасывается в памяти. Сервер другого вида (public/private) строится как `https://<fqdn|privateFQDN из ARM>:443` с тем же CA. Если нужного FQDN в ARM нет, переключение недоступно.
+- Список кластеров (`clusters: Record<key, AksCluster>`) сохраняется в `AksStore` после каждого обновления. Из него читают активация, брокер, `isKnown` и вкладка «Azure» (`ExtensionStore` синхронизирует main и renderer).
+- Каждая сущность каталога получает настоящий exec-kubeconfig. Если endpoint из credential нет (нет прав на конфиг), сервер берётся как `https://<ARM fqdn>:443` без CA. Брокер отвечает по такому ключу явной причиной, helper печатает её в stderr. Хост всегда выставляет `status.enabled = true` (`manager.ts`), поэтому показать кластер отключённым нельзя.
+- Admin-креды запрашиваются только из брокера в момент exec. Они кэшируются в `Credentials` под ключом `admin.<clusterKey>`. Кэш, который истёк или истекает в течение часа, считается отсутствующим. По 401/403 кэш автоматически не сбрасывается. «Обновить конфиг кластера» сбрасывает и admin-кэш.
+- Запись кэша MSAL сериализуется: кэш читается один раз при первом обращении, записи идут цепочкой promise, порядок записи — чанки, затем count, затем удаление хвоста. Нечитаемый кэш считается пустым (нужен повторный вход). Чанк — не больше 60 000 байт UTF-8, режется по границе символа.
 - Режимы подключения задаёт п. 6.3 спецификации. Режим `entra` возможен только при `aadProfile.managed === true`.
 - Адрес сервера по умолчанию — публичный FQDN, если он есть. Иначе private FQDN. У кластера адрес можно переопределить.
 - Параллелизм вызовов credential по умолчанию — 4. ARM-запрос: таймаут 30 с, до 3 повторов на 429/5xx с учётом `Retry-After`, иначе экспоненциально от 1 с.
@@ -72,7 +83,8 @@ src/main/broker.ts               CredentialBroker: ExecCredential по clusterKe
 src/main/discovery.ts            DiscoveryService: обход тенантов/подписок, credential один раз
 src/main/catalog.ts              AksCatalog: сущности KubernetesCluster, удаление с disconnect
 src/main/helper-server.ts        HelperServer: net-сервер, nonce, endpoint
-src/main/self-test.ts            проверка запуска helper через ELECTRON_RUN_AS_NODE
+src/main/self-test.ts            установка helper в стабильный путь и проверка запуска через ELECTRON_RUN_AS_NODE
+src/main/handlers.ts             обработчики IPC (функция над сервисами)
 src/helper/protocol.ts           HelperRequest/HelperResponse, ExecCredential (общий main+helper)
 src/helper/index.ts              точка входа helper
 src/renderer/index.tsx           AksRenderer: appPreferences, entitySettings, обработчик меню
@@ -220,7 +232,7 @@ export class KubeconfigWriter {
 
 - [ ] **Step 1: Написать падающие тесты** с fixture — обезличенным admin-kubeconfig AKS в base64 (cert, key, token):
   - `parseAksKubeconfig` возвращает `server`, `certificateAuthorityData` и `secret.clientKeyData`, начинающийся с `-----BEGIN` (то есть уже декодированный из base64).
-  - `buildExecKubeconfig(...)` после `yaml.parse` содержит `users[0].user.exec.command === execPath`, `args === [helperPath, "--cluster", clusterKey]` и env с тремя переменными. Строка результата не содержит `client-key-data`, `client-certificate-data` и `token:`.
+  - `buildExecKubeconfig(...)` после `yaml.parse` содержит `users[0].user.exec.command === execPath`, `args === [helperPath, "--cluster", clusterKey]` и env с четырьмя переменными, включая `NODE_OPTIONS: ""`. `clusters[0].name`, `contexts[0].name`, `users[0].name` и `current-context` равны `clusterKey`. При `certificateAuthorityData === ""` поле `certificate-authority-data` отсутствует. Строка результата не содержит `client-key-data`, `client-certificate-data` и `token:`.
   - `KubeconfigWriter.write` во временном каталоге (`fs.mkdtemp`) создаёт `<root>/<tenant>/<key>.yaml`. Повторная запись того же содержимого возвращает `changed:false` и не меняет `mtimeMs`. На POSIX права файла — `0o600`, каталога — `0o700`. На win32 эта проверка пропускается.
   - `remove` несуществующего файла завершается без ошибки. `listKeys` возвращает записанные пары.
 - [ ] **Step 2:** Запустить `pnpm vitest run src/main/kubeconfig.test.ts`, ожидается FAIL.
@@ -241,7 +253,7 @@ export class KubeconfigWriter {
 - Produces:
 
 ```ts
-export const CHUNK_SIZE = 60_000;   // символов UTF-16, с запасом до 64 KiB UTF-8 для ASCII-JSON
+export const CHUNK_BYTES = 60_000;  // байт UTF-8, резать по границе символа (не разрывать суррогатную пару)
 export class SecretStore {
   constructor(creds: Pick<Common.ExtensionCredentials, "isAvailable"|"get"|"set"|"delete"|"keys">);
   isAvailable(): Promise<boolean>;
@@ -257,7 +269,11 @@ export class SecretStore {
 ```
 
 - [ ] **Step 1: Написать падающие тесты** на in-memory фейке, который проверяет лимиты C5 так же, как хост: ключ подходит под `^[A-Za-z0-9._-]{1,128}$`, значение не длиннее 65536 байт UTF-8, иначе `TypeError`.
-  - Кэш MSAL длиной 150 000 символов записывается в 3 чанка и читается обратно без изменений. Затем запись 10 символов оставляет `msal.cache.count = "1"` и удаляет `msal.cache.1` и `msal.cache.2`.
+  - Кэш MSAL длиной 150 000 ASCII-символов записывается в 3 чанка и читается обратно без изменений. Затем запись 10 символов оставляет `msal.cache.count = "1"` и удаляет `msal.cache.1` и `msal.cache.2`.
+  - Кэш из 150 000 символов кириллицы и эмодзи записывается без `TypeError` от фейка, каждый чанк не длиннее 65 536 байт, чтение возвращает исходную строку.
+  - Две перекрывающиеся `writeMsalCache("A…")` и `writeMsalCache("B…")` без `await` между ними: после обеих `readMsalCache()` возвращает `"B…"` целиком, `count` совпадает с числом чанков.
+  - Порядок вызовов фейка при записи: все `set` чанков, затем `set` count, затем `delete` хвоста.
+  - Чанк отсутствует при заданном count: `readMsalCache()` возвращает `undefined`.
   - `getOrCreateNonce` дважды возвращает одно и то же значение (64 hex-символа). `rotateNonce` возвращает другое.
   - `setAdmin`, затем `getAdmin` дают то же самое. Ключ — `admin.<clusterKey>`.
   - `clearAll` оставляет `keys()` пустым.
@@ -287,11 +303,14 @@ export function execCredential(status: ExecCredentialStatus): object; // { apiVe
 
 // helper-server.ts
 export type Resolve = (clusterKey: string) => Promise<ExecCredentialStatus>;
-export function endpointPath(platform: NodeJS.Platform, folder: string, pipeId: string): string;
+export function endpointPath(platform: NodeJS.Platform, base: string, endpointId: string): string; // бросает, если > 100 байт на POSIX
+export function prepareEndpointDir(path: string, uid: number): Promise<"ok" | "unsafe">;           // mkdir 0700 + lstat-проверки
+export class EndpointInUseError extends Error {}
 export class HelperServer {
-  constructor(deps: { endpoint: string; getNonce: () => string; resolve: Resolve; isKnown: (key: string) => boolean });
-  start(): Promise<void>;   // на POSIX удаляет устаревший socket-файл перед listen
-  stop(): Promise<void>;
+  constructor(deps: { endpoint: string; getNonce: () => string; resolve: Resolve; isKnown: (key: string) => boolean;
+                      watchdogMs?: number /* 300_000 */ });
+  start(): Promise<void>;   // на POSIX удаляет устаревший socket-файл перед listen; EADDRINUSE → EndpointInUseError
+  stop(): Promise<void>;    // останавливает и watchdog
 }
 
 // helper/index.ts
@@ -306,6 +325,10 @@ export async function runHelper(argv: string[], env: Record<string, string | und
   - При неизвестном ключе — `ok:false`, `error: "unknown cluster"`.
   - Если `resolve` бросает `Error("Sign in to Azure again")`, сервер возвращает `ok:false` с этим текстом.
   - Устаревший socket-файл не мешает `start()`.
+  - `endpointPath("darwin", "/x".repeat(60), id)` бросает ошибку длины. `endpointPath("win32", …)` даёт `\\.\pipe\freelens-aks-<id>`.
+  - POSIX (пропуск на win32): `prepareEndpointDir` на symlink, на каталоге с правами `0755` и на чужом uid возвращает `"unsafe"`.
+  - Второй `HelperServer` на тот же endpoint при работающем первом: `start()` бросает `EndpointInUseError`.
+  - POSIX: после удаления socket-файла watchdog (`watchdogMs: 50`) снова слушает, запрос проходит.
 - [ ] **Step 2: Написать падающие тесты** для `runHelper` с фейковым `io`:
   - Первые 2 попытки `connect` падают с `ENOENT` или `ECONNREFUSED`, третья успешна. Результат — код 0, stdout содержит `"kind":"ExecCredential"`.
   - Если `connect` падает 31 с по `now()`, результат — код 1, stderr содержит `Freelens AKS connector is not running`.
@@ -351,6 +374,8 @@ export class AuthService {
 - [ ] **Step 2: Написать падающие тесты** на фейковой `PublicClientApplication`, которую подставляет `createApp`:
   - Cache plugin: `afterCacheAccess` с `cacheHasChanged:true` вызывает `secrets.writeMsalCache` с результатом `serialize()`. `beforeCacheAccess` вызывает `deserialize` со значением из `readMsalCache`.
   - `getToken(AKS_SCOPE, "acc1", "t1")` вызывает `acquireTokenSilent` с аккаунтом `acc1` и `authority: "https://login.microsoftonline.com/t1"`, возвращает `expiresOn`.
+  - `expiresOn: null` от MSAL → `expiresOn` = `now + 5 мин` (часы внедряются).
+  - 4 параллельных `getToken`, каждый меняет кэш: `writeMsalCache` вызывается последовательно (фейк фиксирует, что вызовы не пересекаются), `readMsalCache` вызван один раз.
   - `InteractionRequiredAuthError` превращается в `NeedsSignInError` с `accountId: "acc1"` и `tenantId: "t1"`.
   - Если аккаунта `acc9` нет в кэше, `getToken` бросает `NeedsSignInError`.
   - Две учётки, `addAccount` дважды: `accounts()` возвращает обе в порядке входа, `acquireTokenInteractive` вызван с `prompt: "select_account"`.
@@ -392,6 +417,8 @@ export class CredentialBroker {
   - `accountIds:[]` (учётка вышла): `resolve` отклоняется с `"No signed-in Azure account can reach this cluster"`.
   - Admin, кэш пуст: один вызов `armFor(selectAccount(cluster)).listAdminCredential` с `selectServerKind`, результат сохранён через `setAdmin`. Возвращаются `clientCertificateData` и `clientKeyData` в PEM и `token`. `expirationTimestamp` — `validTo` сертификата (`X509Certificate`).
   - Admin, кэш есть: `listAdminCredential` не вызывается.
+  - Admin, сертификат в кэше истёк или истекает через 30 минут: ARM вызывается снова, кэш перезаписан.
+  - Кластер без endpoint (`clusterInfo.error`): `resolve` отклоняется с `"No access to this cluster's configuration (listClusterUserCredential)"`. ARM не вызывается.
   - После `resetAdmin` следующий `resolve` снова зовёт ARM.
   - Режим `undefined`: `resolve` отклоняется с `"Cluster cannot be connected: no supported sign-in mode"`.
 - [ ] **Step 2:** Запустить `pnpm vitest run src/main/broker.test.ts`, ожидается FAIL.
@@ -415,8 +442,10 @@ export class CredentialBroker {
 ```ts
 // store.ts
 export interface AksStoreModel {
-  clientId: string; concurrency: number; pipeId?: string;
+  clientId: string; concurrency: number;
   accountOrder: string[];                                   // homeAccountId в порядке входа (не секрет, в Credentials не кладётся)
+  endpointId?: string;                                      // 16 hex, общий для win32 и POSIX 
+  clusters: Record<string, AksCluster>;                     // последний список, пишется после каждого refresh
   overrides: Record<string, ClusterOverrides>;
   clusterInfo: Record<string, { endpoints: Partial<Record<ServerKind, ClusterEndpoint>>; error?: string }>;
   lastRefresh?: string;
@@ -469,7 +498,8 @@ export class AksCatalog {
   - `apply([a, b])` создаёт 2 сущности: `metadata.uid === key`, `metadata.source === "azure-aks"`, `metadata.name === cluster.name`, метки из Global Constraints, `spec.kubeconfigPath` равен `writer.pathFor(...)`, `spec.kubeconfigContext === key`. Файлы существуют.
   - Повторный `apply([a, b])` не меняет `mtimeMs` файлов и не вызывает `disconnect`.
   - `apply([a])`, когда `b` подключён: у сущности `b` вызван `disconnect()`, затем сущность удалена из `entities`, затем удалён файл.
-  - Кластер без `clusterInfo.endpoints` или с режимом `undefined` получает сущность с `status.phase = "disconnected"`, `status.enabled = false`, меткой `aks-auth: unavailable` и без файла.
+  - Кластер без `clusterInfo.endpoints` получает сущность с меткой `aks-auth: unavailable` и exec-kubeconfig с сервером `https://<fqdn>:443` без CA. Кластер с режимом `undefined` тоже получает метку `unavailable` и exec-kubeconfig со своим endpoint. Проверки `phase` и `enabled` не делаются: их выставляет хост.
+  - Переопределение `server: "private"` у кластера с endpoint `public` и `privateFqdn` в ARM: файл переписан с сервером `https://<privateFqdn>:443` и тем же CA, без вызовов ARM.
   - `clear()` удаляет все сущности и файлы.
   - Выход из одной учётки (Review Focus 6): `apply` с результатом, где кластер `x` пропал (видела только вышедшая учётка), а у кластера `y` `accountIds` сменились с `["a","b"]` на `["b"]`. У `x` вызван `disconnect()`, сущность и файл удалены. `y` не отключён, его метка `azure-account` теперь UPN учётки `b`, файл не переписан (содержимое exec не зависит от учётки).
   - Метка `azure-account` берётся из `selectAccount` и имени учётки (новая зависимость `usernameOf: (accountId: string) => string`).
@@ -503,27 +533,33 @@ export interface AksStatus {
 }
 ```
 
-- `src/main/self-test.ts`: `export async function selfTestHelper(execPath: string, helperPath: string, spawn = child_process.spawn): Promise<boolean>`. Запускает `execPath helperPath --self-test` с env `ELECTRON_RUN_AS_NODE=1`, таймаут 10 с. Возвращает `true` только для stdout `ok` и кода 0.
+- `src/main/self-test.ts`: `export async function selfTestHelper(execPath: string, helperPath: string, spawn = child_process.spawn): Promise<boolean>`. Запускает `execPath helperPath --self-test` с env `{...process.env, ELECTRON_RUN_AS_NODE: "1", NODE_OPTIONS: ""}`, таймаут 10 с.
+- `src/main/self-test.ts`: `export async function installHelper(src: string, dest: string): Promise<boolean>` — копирует `dist/helper.js` в `<folder>/bin/helper.js` через temp и rename, только если байты отличаются; возвращает `true`, если файл изменился. Возвращает `true` только для stdout `ok` и кода 0.
 
-- [ ] **Step 1: Написать падающий тест `self-test.test.ts`** с фейковым `spawn`: `ok` и код 0 дают `true`; код 9 даёт `false`; таймаут даёт `false`.
+- [ ] **Step 1: Написать падающий тест `self-test.test.ts`** с фейковым `spawn`: `ok` и код 0 дают `true`; код 9 даёт `false`; таймаут даёт `false`; env содержит `SystemRoot`/`PATH` из `process.env` и `NODE_OPTIONS: ""`. `installHelper` во временном каталоге: первая установка даёт `true`, повтор с теми же байтами даёт `false` и не меняет `mtimeMs`.
 - [ ] **Step 2:** Запустить `pnpm vitest run src/main/self-test.test.ts`, ожидается FAIL. Реализовать. Запустить снова, ожидается PASS.
 - [ ] **Step 3:** Реализовать `AksMain.onActivate` в таком порядке:
-  1. `secrets = new SecretStore(Common.Credentials.forExtension(this))`. `folder = await this.getExtensionFileFolder()`. Загрузить `AksStore`.
-  2. `helperPath = join(import.meta.dirname, "helper.js")`. Запустить `selfTestHelper(process.execPath, helperPath)`.
-  3. Endpoint: на win32 при отсутствии `store.pipeId` создать его (8 байт hex) и сохранить. Затем `HelperServer.start()` с `getNonce` из `secrets.getOrCreateNonce()`; значение получить заранее и обновлять при `rotateNonce`.
+  1. `secrets = new SecretStore(Common.Credentials.forExtension(this))`. `folder = await this.getExtensionFileFolder()`. Загрузить `AksStore`. Если `secrets.isAvailable()` возвращает `false`, пропустить шаги 3–5, но зарегистрировать IPC (шаг 6) со статусом `storage: "unavailable"`.
+  2. `helperPath = <folder>/bin/helper.js`. Вызвать `installHelper(join(import.meta.dirname, "helper.js"), helperPath)`, затем `selfTestHelper(process.execPath, helperPath)`.
+  3. Endpoint: при отсутствии `store.endpointId` создать его (8 байт hex) и сохранить. На POSIX вызвать `prepareEndpointDir`; результат `"unsafe"` → новый `endpointId`. Затем `HelperServer.start()` с `getNonce` из `secrets.getOrCreateNonce()`; значение получить заранее и обновлять при `rotateNonce`. `EndpointInUseError` → новый `endpointId`, повторить один раз, затем переписать все kubeconfig (шаг 5) и отразить событие в статусе.
   4. `this.addCatalogSource("clusters", catalog.entities)`.
-  5. Переписать kubeconfig всех известных кластеров (`catalog.apply` с последним списком из store). Если `accounts()` не пуст, выполнить `refresh()` без интерактива. `armFor(accountId)` создаёт и кэширует `ArmClient` с `getToken: t => auth.getToken(ARM_SCOPE, accountId, t)`.
+  5. Переписать kubeconfig всех известных кластеров (`catalog.apply(Object.values(store.clusters))`). Если `accounts()` не пуст, выполнить `refresh()` без интерактива. `armFor(accountId)` создаёт и кэширует `ArmClient` с `getToken: t => auth.getToken(ARM_SCOPE, accountId, t)`.
   6. Зарегистрировать обработчики `Main.Ipc` для каналов `IPC`. При каждом изменении статуса рассылать `statusChanged`.
      - `addAccount`: `auth.addAccount()`, затем `refresh()`.
      - `signInTenant(accountId, tenantId)`: `auth.signInTenant`, затем `refresh()`.
      - `signOut(accountId)`: сначала `auth.signOut(accountId)`.
        - Если результат `last`: `catalog.clear()`, затем `secrets.rotateNonce()`; новый nonce сразу передаётся серверу.
        - Иначе: `refresh()`, затем `catalog.apply`. После этого удалить admin-кэш (`secrets.deleteAdmin`) у кластеров, которые пропали из списка.
-     - `setOverrides`: сохранить в store, затем `catalog.apply` для этого кластера (файл перепишется, если сменился сервер).
+     - `setOverrides`: сохранить в store, затем `catalog.apply` для этого кластера (файл перепишется, если сменился сервер). Вызовов ARM нет.
      - `resetAdmin`: `broker.resetAdmin`. В ответе UI получает текст «takes effect after reconnect».
-     - `refreshCluster`: `discovery.refreshClusterConfig`, затем `catalog.apply`.
+     - `refreshCluster`: `broker.resetAdmin`, затем `discovery.refreshClusterConfig`, затем `catalog.apply`.
+     - Каждый `refresh()` сохраняет `store.clusters`.
   7. Браузер для входа открывать через `shell.openExternal` из `electron` (main-бандл держит `electron` внешним).
   8. `onDeactivate`: `HelperServer.stop()`, снять обработчики IPC и источник каталога. Kubeconfig-файлы не удалять: подключённые кластеры должны пережить перезагрузку плагина.
+- [ ] **Step 3a:** Вынести обработчики IPC в функцию `createHandlers(deps)` в `src/main/handlers.ts` и проверить тестом `src/main/handlers.test.ts` на фейках:
+  - `refreshCluster` вызывает `resetAdmin` раньше `refreshClusterConfig`;
+  - `signOut` последней учётки вызывает `catalog.clear`, затем `rotateNonce`;
+  - `setOverrides` не вызывает ARM.
 - [ ] **Step 4:** Запустить `pnpm build && pnpm type:check && pnpm test`, всё зелёное.
 - [ ] **Step 5:** Ручная проверка в Freelens с установкой из папки. В логе main нет ошибок активации. Self-test возвращает `ok`. Hot reload после `pnpm dev` не оставляет второй сервер: второй `listen` на тот же pipe не падает с `EADDRINUSE`.
 - [ ] **Step 6:** Commit `feat(main): wire services into the Freelens host`.
@@ -583,6 +619,7 @@ export function registerContextMenu(deps: MenuDeps): () => void;   // возвр
 - [ ] **Step 3:** Подключить кластер в режиме admin. Открыть Pods.
 - [ ] **Step 4: Проверка «нет секретов на диске».** Выполнить `rg -l "client-key-data|client-certificate-data|BEGIN RSA PRIVATE|BEGIN EC PRIVATE|refresh_token|\"secret\"" <getExtensionFileFolder> ~/.kube <userData>/lens-local-storage <userData>/*.json`. Ожидается пустой вывод.
 - [ ] **Step 5:** Перезапустить Freelens при подключённом кластере. Он переподключается (Review Focus 2). Нажать Refresh при подключённом кластере: соединение не рвётся (Review Focus 5).
+- [ ] **Step 4a:** Если есть кластер без прав на `listClusterUserCredential`: «Connect» показывает текст помощника `No access to this cluster's configuration…`, а не ошибку TLS. Если показывается ошибка TLS, записать это в отчёт приёмки как дефект для исправления.
 - [ ] **Step 5a:** Добавить вторую учётку в другом тенанте. Кластеры обоих тенантов видны, метка `azure-account` верная. Выйти из второй учётки: её кластеры исчезли, кластеры первой подключаются без повторного входа (Review Focus 6).
 - [ ] **Step 6:** Выполнить «Sign out» у последней учётки. Кластеры пропали из каталога, файлы `kubeconfigs/` удалены, `Credentials` пусты (видно по `keys()` через лог отладки или по отсутствию повторного входа без браузера).
 - [ ] **Step 7:** Запустить `pnpm pack:dev` и установить tarball в чистый профиль Freelens. Повторить шаги 1 и 2.
