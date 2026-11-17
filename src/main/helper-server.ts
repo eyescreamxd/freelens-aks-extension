@@ -13,6 +13,9 @@ export type Resolve = (clusterKey: string) => Promise<ExecCredentialStatus>;
 
 const MAX_ENDPOINT_BYTES = 100;
 const REQUEST_IDLE_MS = 10_000;
+// Below the helper's 60 s response timeout, so the helper gets an answer instead of timing out.
+const REQUEST_DEADLINE_MS = 55_000;
+const MIN_NONCE_LENGTH = 32;
 
 /** Builds the local endpoint: a named pipe on Windows, a socket in a private directory on POSIX. */
 export function endpointPath(platform: NodeJS.Platform, base: string, endpointId: string): string {
@@ -45,9 +48,15 @@ interface HelperServerDeps {
   resolve: Resolve;
   isKnown: (key: string) => boolean;
   watchdogMs?: number;
+  /** How long a connection may stay silent before its request line arrives. Default 10 s. */
+  idleMs?: number;
+  /** Overall time allowed for answering one request. Default 55 s. */
+  deadlineMs?: number;
 }
 
 function nonceMatches(expected: string, given: string): boolean {
+  // An empty or short expected nonce must never authorize anything.
+  if (expected.length < MIN_NONCE_LENGTH) return false;
   const a = Buffer.from(expected);
   const b = Buffer.from(given);
   return a.length === b.length && timingSafeEqual(a, b);
@@ -82,6 +91,7 @@ export class HelperServer {
   private server: net.Server | undefined;
   private watchdog: NodeJS.Timeout | undefined;
   private stopped = false;
+  private check: Promise<void> | undefined;
   private readonly sockets = new Set<net.Socket>();
 
   constructor(private readonly deps: HelperServerDeps) {}
@@ -90,7 +100,12 @@ export class HelperServer {
     this.stopped = false;
     await this.listen();
     if (process.platform === "win32") return;
-    this.watchdog = setInterval(() => void this.checkSocketFile(), this.deps.watchdogMs ?? 300_000);
+    this.watchdog = setInterval(() => {
+      if (this.check) return;
+      this.check = this.checkSocketFile().finally(() => {
+        this.check = undefined;
+      });
+    }, this.deps.watchdogMs ?? 300_000);
     this.watchdog.unref();
   }
 
@@ -98,6 +113,8 @@ export class HelperServer {
     this.stopped = true;
     if (this.watchdog) clearInterval(this.watchdog);
     this.watchdog = undefined;
+    // Let an in-flight relisten finish first; it closes any server it created after this point.
+    await this.check;
     const server = this.server;
     this.server = undefined;
     if (!server) return;
@@ -136,26 +153,34 @@ export class HelperServer {
         resolve();
       });
     });
+    if (this.stopped) {
+      // stop() ran while we were listening: do not leave a credential server behind.
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      return;
+    }
     this.server = server;
   }
 
+  /** Relistens when the socket file vanished, or when an earlier relisten failed. */
   private async checkSocketFile(): Promise<void> {
-    if (this.stopped || !this.server) return;
-    try {
-      await lstat(this.deps.endpoint);
-      return;
-    } catch {
-      // The file is gone: a temp cleaner removed it.
+    if (this.stopped) return;
+    const current = this.server;
+    if (current) {
+      try {
+        await lstat(this.deps.endpoint);
+        return;
+      } catch {
+        // The file is gone: a temp cleaner removed it.
+      }
+      if (this.stopped || this.server !== current) return;
+      this.server = undefined;
+      await new Promise<void>((resolve) => current.close(() => resolve()));
     }
-    const old = this.server;
-    this.server = undefined;
-    await new Promise<void>((resolve) => old.close(() => resolve()));
     if (this.stopped) return;
     try {
       await this.listen();
     } catch {
-      // Retry on the next tick of the watchdog; `server` stays undefined, so re-arm by listening lazily.
-      this.server = old;
+      // `server` stays undefined, so the next watchdog tick tries again.
     }
   }
 
@@ -169,7 +194,7 @@ export class HelperServer {
       done = true;
       socket.end(`${JSON.stringify(response)}\n`);
     };
-    socket.setTimeout(REQUEST_IDLE_MS, () => socket.destroy());
+    socket.setTimeout(this.deps.idleMs ?? REQUEST_IDLE_MS, () => socket.destroy());
     socket.on("error", () => socket.destroy());
     socket.on("data", (chunk: Buffer) => {
       if (done) return;
@@ -178,18 +203,37 @@ export class HelperServer {
       const lineLength = newline === -1 ? buffer.length : newline;
       if (lineLength > MAX_REQUEST_BYTES) return reply({ ok: false, error: "bad request" });
       if (newline === -1) return;
-      void this.answer(buffer.subarray(0, newline).toString("utf8")).then(reply);
+      // The request is complete: the idle timer must not cut a slow resolver short.
+      socket.setTimeout(0);
+      void this.answerWithin(buffer.subarray(0, newline).toString("utf8")).then(reply);
     });
+  }
+
+  private async answerWithin(line: string): Promise<HelperResponse> {
+    let timer: NodeJS.Timeout | undefined;
+    const deadline = new Promise<HelperResponse>((resolve) => {
+      timer = setTimeout(() => resolve({ ok: false, error: "timed out" }), this.deps.deadlineMs ?? REQUEST_DEADLINE_MS);
+    });
+    try {
+      return await Promise.race([this.answer(line), deadline]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   private async answer(line: string): Promise<HelperResponse> {
     const request = parseRequest(line);
     if (!request) return { ok: false, error: "bad request" };
-    if (!nonceMatches(this.deps.getNonce(), request.nonce)) return { ok: false, error: "unauthorized" };
-    if (!this.deps.isKnown(request.clusterKey)) return { ok: false, error: "unknown cluster" };
+    try {
+      if (!nonceMatches(this.deps.getNonce(), request.nonce)) return { ok: false, error: "unauthorized" };
+      if (!this.deps.isKnown(request.clusterKey)) return { ok: false, error: "unknown cluster" };
+    } catch {
+      return { ok: false, error: "credential error" };
+    }
     try {
       return { ok: true, status: await this.deps.resolve(request.clusterKey) };
     } catch (error) {
+      // Resolver messages are written to be user-facing and free of secrets.
       return { ok: false, error: error instanceof Error ? error.message : "credential error" };
     }
   }

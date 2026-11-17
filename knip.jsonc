@@ -9,7 +9,7 @@
     "vite.config.mjs",
     "src/main/index.ts!",
     "src/renderer/index.tsx!",
-    "src/helper/index.ts!",
+    "src/helper/main.ts!",
     // the Vitest alias for @freelensapp/extensions, which knip does not follow
     "test/freelens-extensions.ts",
     // compiled by `type:check:environments` only, with no importer

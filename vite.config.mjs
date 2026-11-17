@@ -41,7 +41,7 @@ const entryPoints = {
     platform: /** @type {const} */ ("node"),
   },
   helper: {
-    entry: "src/helper/index.ts",
+    entry: "src/helper/main.ts",
     emptyOutDir: false,
     // Run with ELECTRON_RUN_AS_NODE: only Node builtins, no host and no Electron.
     external: [/^node:/, ...builtinModules],

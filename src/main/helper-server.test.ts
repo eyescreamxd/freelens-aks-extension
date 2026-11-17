@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import net from "node:net";
@@ -104,6 +105,54 @@ describe("HelperServer", () => {
     expect(JSON.parse(await ask(endpoint, `${"x".repeat(5000)}\n`))).toEqual(bad);
   });
 
+  it("answers a resolver slower than the idle timeout", async () => {
+    const { server, endpoint } = makeServer({
+      idleMs: 50,
+      resolve: async () => {
+        await new Promise((r) => setTimeout(r, 200));
+        return { token: "slow" };
+      },
+    });
+    await server.start();
+    expect(await call(endpoint, NONCE, "known")).toEqual({ ok: true, status: { token: "slow" } });
+  });
+
+  it("answers timed out when the resolver exceeds the deadline", async () => {
+    const { server, endpoint } = makeServer({
+      deadlineMs: 50,
+      resolve: () => new Promise(() => {}),
+    });
+    await server.start();
+    expect(await call(endpoint, NONCE, "known")).toEqual({ ok: false, error: "timed out" });
+  });
+
+  it("answers credential error when getNonce throws", async () => {
+    const { server, endpoint } = makeServer({
+      getNonce: () => {
+        throw new Error("store broke with secret");
+      },
+    });
+    await server.start();
+    expect(await call(endpoint, NONCE, "known")).toEqual({ ok: false, error: "credential error" });
+  });
+
+  it("never authorizes an empty client nonce against an empty expected nonce", async () => {
+    const { server, resolve, endpoint } = makeServer({ getNonce: () => "" });
+    await server.start();
+    expect(await call(endpoint, "", "known")).toEqual({ ok: false, error: "unauthorized" });
+    expect(resolve).not.toHaveBeenCalled();
+  });
+
+  it.skipIf(!posix)("does not leave a server listening when stop races the watchdog", async () => {
+    const { server, endpoint } = makeServer({ watchdogMs: 5 });
+    await server.start();
+    rmSync(endpoint);
+    await new Promise((r) => setTimeout(r, 7));
+    await server.stop();
+    await new Promise((r) => setTimeout(r, 50));
+    await expect(ask(endpoint, "x\n")).rejects.toThrow();
+  });
+
   it("never echoes the nonce in an error", async () => {
     const { server, endpoint } = makeServer();
     await server.start();
@@ -111,12 +160,20 @@ describe("HelperServer", () => {
     expect(raw).not.toContain("secret-nonce-value");
   });
 
-  it.skipIf(!posix)("starts over a stale socket file", async () => {
+  it.skipIf(!posix)("starts over a stale socket file left by a killed process", async () => {
     const endpoint = makeEndpoint();
-    const dead = net.createServer();
-    await new Promise<void>((r) => dead.listen(endpoint, r));
-    // Closing the handle directly leaves the socket file behind, like a crashed process would.
-    (dead as unknown as { _handle: { close: () => void } })._handle.close();
+    const child = spawn(
+      process.execPath,
+      ["-e", `require("net").createServer().listen(process.argv[1], () => console.log("up"))`, endpoint],
+      { stdio: ["ignore", "pipe", "inherit"] },
+    );
+    await new Promise<void>((resolve, reject) => {
+      child.once("error", reject);
+      child.stdout.once("data", () => resolve());
+    });
+    const exited = new Promise((resolve) => child.once("exit", resolve));
+    child.kill("SIGKILL");
+    await exited;
     expect(existsSync(endpoint)).toBe(true);
     const { server } = makeServer({ endpoint });
     await server.start();

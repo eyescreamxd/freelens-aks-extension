@@ -1,12 +1,10 @@
 // Plain Node entry, run as `ELECTRON_RUN_AS_NODE=1 <freelens> helper.js` from a kubeconfig exec plugin. It must not
 // import `@freelensapp/extensions`, React, mobx or Electron.
 
-import net from "node:net";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { execCredential, type HelperRequest, type HelperResponse } from "./protocol";
+import type net from "node:net";
 
-interface HelperIo {
+export interface HelperIo {
   connect: (endpoint: string) => net.Socket;
   stdout: (s: string) => void;
   stderr: (s: string) => void;
@@ -103,18 +101,4 @@ export async function runHelper(
     }
     await io.sleep(RETRY_MS);
   }
-}
-
-// Run only when this module is the process entry, so importing it in a test has no side effects.
-const isEntry = process.argv[1] !== undefined && fileURLToPath(import.meta.url) === path.resolve(process.argv[1]);
-
-if (isEntry) {
-  const code = await runHelper(process.argv.slice(2), process.env, {
-    connect: (endpoint) => net.connect(endpoint),
-    stdout: (s) => void process.stdout.write(s),
-    stderr: (s) => void process.stderr.write(s),
-    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-    now: () => Date.now(),
-  });
-  process.exitCode = code;
 }

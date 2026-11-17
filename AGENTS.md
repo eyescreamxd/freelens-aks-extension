@@ -43,7 +43,7 @@ pnpm pack:dev             # prerelease bump, build and .tgz for install in Freel
 ```text
 src/main/index.ts          # Main.LensExtension
 src/renderer/index.tsx     # Renderer.LensExtension
-src/helper/index.ts        # exec helper entry
+src/helper/main.ts         # exec helper bundle entry (runHelper lives in index.ts)
 test/freelens-extensions.ts # runtime stub of @freelensapp/extensions for Vitest
 environment-tests/         # probes for the per-environment type-check programs
 build/                     # Vite plugins: host modules, standard decorators, CSS module declarations
