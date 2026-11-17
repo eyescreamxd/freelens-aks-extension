@@ -16,14 +16,14 @@ export function hostFetch(util: { fetch?: unknown } | undefined, fallback: Fetch
   return typeof util?.fetch === "function" ? (util.fetch as Fetch) : fallback;
 }
 
-/**
- * MSAL's `INetworkModule` on top of `fetch`, mirroring MSAL's own `HttpClient`: GET honours the timeout MSAL passes,
- * POST sends the form body and is bounded at 30 s, the response body is parsed as JSON, and an error status is returned for MSAL to judge.
- * Failures carry no URL query, body or response text, which may hold tokens.
- */
 /** MSAL passes no timeout for POST (the token endpoint); this bounds it like one ARM call. */
 const POST_TIMEOUT_MS = 30_000;
 
+/**
+ * MSAL's `INetworkModule` on top of `fetch`, mirroring MSAL's own `HttpClient`: GET honours the timeout MSAL passes,
+ * POST sends the form body and is bounded at 30 s, the response body is parsed as JSON, and an error status is
+ * returned for MSAL to judge. Failures carry no URL query, body or response text, which may hold tokens.
+ */
 export function createMsalNetworkClient(fetch: Fetch): INetworkModule {
   const send = async <T>(
     method: "GET" | "POST",
