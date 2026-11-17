@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { openEndpoint } from "./endpoint";
+import { openEndpoint, ROTATION_FAILED, rotateIfReassigned } from "./endpoint";
 import { EndpointInUseError } from "./helper-server";
 
 function setup(opts: { platform?: NodeJS.Platform; id?: string; unsafe?: number; inUse?: number; fail?: Error } = {}) {
@@ -93,5 +93,43 @@ describe("openEndpoint", () => {
     const { deps } = setup({ id: "abcdefabcdefabcd", fail: new Error("EACCES") });
     await expect(openEndpoint(deps)).rejects.toThrow("EACCES");
     expect(deps.setId).not.toHaveBeenCalled();
+  });
+});
+
+describe("rotateIfReassigned", () => {
+  const opened = (reassigned: boolean) => {
+    const stop = vi.fn(async () => undefined);
+    return { stop, opened: { endpoint: "/ep", server: { stop }, reassigned } };
+  };
+
+  it("keeps the nonce of an endpoint that was not reassigned", async () => {
+    const { opened: o, stop } = opened(false);
+    const rotate = vi.fn(async () => "new");
+    await expect(rotateIfReassigned(o, "old", rotate)).resolves.toEqual({
+      server: o.server,
+      endpoint: "/ep",
+      nonce: "old",
+    });
+    expect(rotate).not.toHaveBeenCalled();
+    expect(stop).not.toHaveBeenCalled();
+  });
+
+  it("returns the new nonce of a reassigned endpoint", async () => {
+    const { opened: o, stop } = opened(true);
+    await expect(rotateIfReassigned(o, "old", async () => "new")).resolves.toEqual({
+      server: o.server,
+      endpoint: "/ep",
+      nonce: "new",
+    });
+    expect(stop).not.toHaveBeenCalled();
+  });
+
+  it("stops the server and returns no endpoint when the rotation fails", async () => {
+    const { opened: o, stop } = opened(true);
+    const result = await rotateIfReassigned(o, "old", async () => {
+      throw new Error("keychain SECRET");
+    });
+    expect(result).toEqual({ error: ROTATION_FAILED });
+    expect(stop).toHaveBeenCalledTimes(1);
   });
 });

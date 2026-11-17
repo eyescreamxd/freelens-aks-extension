@@ -14,7 +14,7 @@ import { AksCatalog } from "./catalog";
 import { AksController, errorMessage } from "./controller";
 import { resolveCredentials } from "./credentials";
 import { DiscoveryService } from "./discovery";
-import { openEndpoint } from "./endpoint";
+import { openEndpoint, rotateIfReassigned } from "./endpoint";
 import { execCommandFor } from "./exec-command";
 import { createHandlers, createUnavailableHandlers } from "./handlers";
 import { HelperServer, prepareEndpointDir } from "./helper-server";
@@ -285,15 +285,19 @@ export default class AksMain extends Main.LensExtension {
             await opened.server.stop();
             return;
           }
-          this.server = opened.server;
-          endpoint = opened.endpoint;
-          reassigned = opened.reassigned;
-          if (reassigned) {
-            // Something else held the old endpoint (an unsafe folder, a listener in the way) and may have seen
-            // requests: kubeconfig keys derived from the old nonce stop working. The catalog apply below rewrites them.
-            nonce = await secrets.rotateNonce();
+          // The catalog apply below rewrites the kubeconfigs with the new nonce's keys.
+          const secured = await rotateIfReassigned(opened, nonce, () => secrets.rotateNonce());
+          if ("error" in secured) {
+            // Fails closed: no server, no endpoint; the catalog apply fails as for any endpoint that did not start.
+            Common.logger.warn(`[AKS-CONNECTOR]: ${secured.error}`);
+            controller.update({ endpoint: "failed", error: secured.error });
+          } else {
+            this.server = secured.server;
+            endpoint = secured.endpoint;
+            nonce = secured.nonce;
+            reassigned = opened.reassigned;
+            controller.update({ endpoint: "ok" });
           }
-          controller.update({ endpoint: "ok" });
         } catch (error) {
           Common.logger.warn(`[AKS-CONNECTOR]: the credential endpoint did not start: ${errorMessage(error)}`);
           controller.update({ endpoint: "failed", error: "Credential endpoint did not start" });

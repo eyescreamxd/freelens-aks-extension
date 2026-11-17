@@ -63,3 +63,24 @@ export async function openEndpoint<S extends { start(): Promise<void> }>(
     }
   }
 }
+
+export const ROTATION_FAILED = "Credential endpoint was reassigned but its secret could not be replaced";
+
+/**
+ * After a reassigned endpoint (an unsafe folder, a listener in the way), replaces the nonce: whatever held the old
+ * endpoint may have seen requests. When that fails, the server is stopped and no endpoint is returned, so nothing is
+ * served or written with the old nonce on the new endpoint.
+ */
+export async function rotateIfReassigned<S extends { stop(): Promise<void> }>(
+  opened: OpenedEndpoint<S>,
+  nonce: string,
+  rotate: () => Promise<string>,
+): Promise<{ server: S; endpoint: string; nonce: string } | { error: string }> {
+  if (!opened.reassigned) return { server: opened.server, endpoint: opened.endpoint, nonce };
+  try {
+    return { server: opened.server, endpoint: opened.endpoint, nonce: await rotate() };
+  } catch {
+    await opened.server.stop().catch(() => undefined);
+    return { error: ROTATION_FAILED };
+  }
+}
