@@ -164,6 +164,33 @@ describe("AuthService", () => {
     expect(res).toEqual({ token: "tok", expiresOn: new Date("2030-01-01T00:00:00Z") });
   });
 
+  it("selects the tenant profile explicitly for multi-tenant accounts", async () => {
+    const t = setup();
+    const guestB = { ...msalAccount("uid.A"), tenantId: "B" };
+    const homeA = { ...msalAccount("uid.A"), tenantId: "A" };
+    await t.secrets.writeMsalCache(JSON.stringify([guestB, homeA]));
+    const tenantOf = (call: number) => {
+      const req = t.silent.mock.calls[call][0] as { account: MsalAccount; authority: string };
+      return [req.account.tenantId, req.authority];
+    };
+    await t.auth.getToken(ARM_SCOPE, "uid.A", "B");
+    await t.auth.getToken(ARM_SCOPE, "uid.A", "A");
+    await t.auth.getToken(ARM_SCOPE, "uid.A", "C");
+    await t.auth.getToken(ARM_SCOPE, "uid.A");
+    expect(tenantOf(0)).toEqual(["B", "https://login.microsoftonline.com/B"]);
+    expect(tenantOf(1)).toEqual(["A", "https://login.microsoftonline.com/A"]);
+    expect(tenantOf(2)).toEqual(["C", "https://login.microsoftonline.com/C"]);
+    expect(tenantOf(3)).toEqual(["A", "https://login.microsoftonline.com/organizations"]);
+  });
+
+  it("treats a corrupt cache as empty without leaking its content", async () => {
+    const t = setup();
+    await t.secrets.writeMsalCache('{"a":tRT-SECRET-abc}');
+    const err = await t.auth.getToken(AKS_SCOPE, "acc1").catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(NeedsSignInError);
+    expect(String((err as Error).message)).not.toContain("SECRET");
+  });
+
   it("uses the organizations authority without a tenant", async () => {
     const t = setup();
     await t.secrets.writeMsalCache(JSON.stringify([msalAccount("acc1")]));

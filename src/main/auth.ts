@@ -89,7 +89,12 @@ export class AuthService {
       // An unreadable cache counts as empty.
       this.loaded = this.deps.secrets.readMsalCache().catch(() => undefined);
       const serialized = await this.loaded;
-      if (serialized !== undefined) ctx.tokenCache.deserialize(serialized);
+      if (serialized === undefined) return;
+      try {
+        ctx.tokenCache.deserialize(serialized);
+      } catch {
+        // A corrupt cache counts as empty. The parse error may quote cache content, so it is dropped.
+      }
     },
     afterCacheAccess: async (ctx: TokenCacheContext) => {
       if (ctx.cacheHasChanged) await this.deps.secrets.writeMsalCache(ctx.tokenCache.serialize());
@@ -116,6 +121,22 @@ export class AuthService {
     return all.filter((a) => !seen.has(a.homeAccountId) && seen.add(a.homeAccountId));
   }
 
+  /**
+   * Picks one tenant profile of an account. getAllAccounts yields one entry per tenant profile and
+   * acquireTokenSilent takes the cache realm from `account.tenantId`, not from `authority`, so the
+   * profile must be chosen explicitly: the requested tenant, else the home tenant.
+   */
+  private async findProfile(accountId: string, tenantId?: string): Promise<MsalAccount | undefined> {
+    const profiles = (await this.getApp().getTokenCache().getAllAccounts()).filter(
+      (a) => a.homeAccountId === accountId,
+    );
+    if (profiles.length === 0) return undefined;
+    const home = profiles.find((a) => a.tenantId === toAccountInfo(a).homeTenantId) ?? profiles[0];
+    if (tenantId === undefined) return home;
+    // No profile for the tenant yet: reuse the home one, retargeted so a cache miss refreshes against that tenant.
+    return profiles.find((a) => a.tenantId === tenantId) ?? { ...home, tenantId };
+  }
+
   async addAccount(): Promise<AccountInfo> {
     await this.requireStorage();
     const result = await this.getApp().acquireTokenInteractive({
@@ -134,7 +155,7 @@ export class AuthService {
 
   async signInTenant(accountId: string, tenantId: string): Promise<void> {
     await this.requireStorage();
-    const account = await this.getApp().getTokenCache().getAccountByHomeId(accountId);
+    const account = await this.findProfile(accountId);
     if (!account) throw new NeedsSignInError({ accountId, tenantId });
     await this.getApp().acquireTokenInteractive({
       scopes: [ARM_SCOPE],
@@ -161,7 +182,7 @@ export class AuthService {
   async getToken(scope: string, accountId: string, tenantId?: string): Promise<AccessToken> {
     const failure = new NeedsSignInError({ accountId, tenantId });
     if (!(await this.deps.secrets.isAvailable())) throw failure;
-    const account = await this.getApp().getTokenCache().getAccountByHomeId(accountId);
+    const account = await this.findProfile(accountId, tenantId);
     if (!account) throw failure;
     try {
       const result = await this.getApp().acquireTokenSilent({
