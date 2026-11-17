@@ -1,6 +1,7 @@
 import {
   type Configuration,
   type ICachePlugin,
+  type INetworkModule,
   InteractionRequiredAuthError,
   type AccountInfo as MsalAccount,
   PublicClientApplication,
@@ -54,6 +55,8 @@ export interface AuthServiceDeps {
   setOrder: (ids: string[]) => void;
   createApp?: (cfg: Configuration) => PublicClientApplication;
   now?: () => Date;
+  /** MSAL's HTTP to Entra ID; the host's client (C12), so proxy and CA settings apply. MSAL's own when absent. */
+  networkClient?: INetworkModule;
 }
 
 function needsInteraction(error: unknown): boolean {
@@ -107,6 +110,7 @@ export class AuthService {
     const cfg: Configuration = {
       auth: { clientId: this.deps.clientId, authority: `${AUTHORITY_BASE}/organizations` },
       cache: { cachePlugin: this.cachePlugin },
+      ...(this.deps.networkClient === undefined ? {} : { system: { networkClient: this.deps.networkClient } }),
     };
     this.app = this.deps.createApp ? this.deps.createApp(cfg) : new PublicClientApplication(cfg);
     return this.app;

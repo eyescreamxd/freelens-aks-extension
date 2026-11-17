@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { AKS_SCOPE, ARM_SCOPE, AuthService, NeedsSignInError } from "./auth";
 import { type CredentialsLike, SecretStore } from "./secret-store";
 
-import type { ICachePlugin, AccountInfo as MsalAccount, TokenCacheContext } from "@azure/msal-node";
+import type { ICachePlugin, INetworkModule, AccountInfo as MsalAccount, TokenCacheContext } from "@azure/msal-node";
 
 function msalAccount(id: string, username = `${id}@example.test`): MsalAccount {
   return {
@@ -42,7 +42,9 @@ interface FakeOptions {
   nextAccounts?: MsalAccount[];
 }
 
-function setup(opts: { available?: boolean; order?: string[]; fake?: FakeOptions } = {}) {
+function setup(
+  opts: { available?: boolean; order?: string[]; fake?: FakeOptions; networkClient?: INetworkModule } = {},
+) {
   const { creds, data, wasOverlapped } = makeCreds({ available: opts.available });
   const secrets = new SecretStore(creds);
   const readSpy = vi.spyOn(secrets, "readMsalCache");
@@ -56,7 +58,7 @@ function setup(opts: { available?: boolean; order?: string[]; fake?: FakeOptions
   );
   const removeAccount = vi.fn();
   let plugin: ICachePlugin | undefined;
-  let cfg: { auth: { clientId: string; authority?: string } } | undefined;
+  let cfg: { auth: { clientId: string; authority?: string }; system?: { networkClient?: INetworkModule } } | undefined;
 
   // Runs `fn` inside before/after cache hooks, like MSAL does around every operation.
   const withCache = async <T>(fn: () => Promise<T> | T, changes: boolean): Promise<T> => {
@@ -114,6 +116,7 @@ function setup(opts: { available?: boolean; order?: string[]; fake?: FakeOptions
     },
     createApp,
     now: () => now,
+    networkClient: opts.networkClient,
   });
   return {
     auth,
@@ -133,6 +136,16 @@ function setup(opts: { available?: boolean; order?: string[]; fake?: FakeOptions
 }
 
 describe("AuthService", () => {
+  it("gives MSAL the injected network client, so its HTTP goes through the host", async () => {
+    const networkClient: INetworkModule = {
+      sendGetRequestAsync: vi.fn(),
+      sendPostRequestAsync: vi.fn(),
+    };
+    const t = setup({ networkClient });
+    await t.auth.accounts();
+    expect(t.getCfg()?.system?.networkClient).toBe(networkClient);
+  });
+
   it("configures the app with client id, organizations authority and a cache plugin", async () => {
     const t = setup();
     await t.auth.accounts();
