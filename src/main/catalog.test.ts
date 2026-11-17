@@ -54,7 +54,7 @@ function setup(
   const connected = opts.connected ?? new Set<string>();
   const catalog = new AksCatalog({
     writer,
-    exec: opts.exec ?? (async () => ({ execPath: "/node", helperPath: "/helper.js", endpoint: "ep", nonce: "n" })),
+    exec: opts.exec ?? (async () => ({ execPath: "/node", helperPath: "/helper.mjs", endpoint: "ep", nonce: "n" })),
     usernameOf: (id) => `${id}@example.com`,
     getInfo: (k) => opts.info?.[k],
     getOverrides: (k) => opts.overrides?.[k],
@@ -99,7 +99,6 @@ describe("AksCatalog", () => {
     expect(e.spec.kubeconfigContext).toBe(a.key);
     expect((await readCfg(writer.pathFor("t1", a.key))).clusters[0].cluster.server).toBe("https://a:443");
     expect((await stat(writer.pathFor("t1", b.key))).isFile()).toBe(true);
-    expect(catalog.find(a.key)).toEqual(a);
   });
 
   it("leaves files and connections alone on an identical apply", async () => {
@@ -136,7 +135,6 @@ describe("AksCatalog", () => {
     expect(order).toEqual(["disconnect:2:file"]);
     expect(catalog.entities.map((e) => e.metadata.uid)).toEqual([a.key]);
     await expect(stat(writer.pathFor("t1", b.key))).rejects.toThrow();
-    expect(catalog.find(b.key)).toBeUndefined();
   });
 
   it("does not disconnect a removed cluster that is not connected", async () => {
@@ -262,7 +260,7 @@ describe("AksCatalog", () => {
     let failExec = false;
     const exec = async (): Promise<ExecTarget> => {
       if (failExec) throw new Error("nonce unavailable");
-      return { execPath: "/node", helperPath: "/helper.js", endpoint: "ep", nonce: "n" };
+      return { execPath: "/node", helperPath: "/helper.mjs", endpoint: "ep", nonce: "n" };
     };
     const a = cluster("a");
     const { catalog, writer } = setup({ exec });
@@ -285,5 +283,22 @@ describe("AksCatalog", () => {
     expect(catalog.entities).toHaveLength(0);
     await expect(stat(writer.pathFor("t1", a.key))).rejects.toThrow();
     await expect(stat(writer.pathFor("t1", b.key))).rejects.toThrow();
+  });
+
+  it("drain() waits for queued applies, a failing one included", async () => {
+    let calls = 0;
+    const exec = async (): Promise<ExecTarget> => {
+      calls++;
+      await new Promise((r) => setTimeout(r, 5));
+      if (calls === 1) throw new Error("first fails");
+      return { execPath: "/node", helperPath: "/helper.mjs", endpoint: "ep", nonce: "n" };
+    };
+    const a = cluster("a");
+    const { catalog } = setup({ exec });
+    void catalog.apply([a]).catch(() => undefined);
+    void catalog.apply([a]);
+    await catalog.drain();
+    expect(calls).toBe(2);
+    expect(catalog.entities).toHaveLength(1);
   });
 });

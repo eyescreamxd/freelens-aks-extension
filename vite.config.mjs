@@ -129,7 +129,9 @@ export default defineConfig(({ mode }) => {
       lib: {
         entry: entryPoint.entry,
         formats: ["es"],
-        fileName: () => `${name}.js`,
+        // The helper is `.mjs`: Node runs it as ESM from the extension data folder, where no package.json says
+        // `"type": "module"`, without module syntax detection or its warning.
+        fileName: () => (name === "helper" ? "helper.mjs" : `${name}.js`),
         // The host links `<entry>.css` next to the renderer entry. Library
         // mode extracts the CSS of the whole bundle into this one file.
         cssFileName: name,

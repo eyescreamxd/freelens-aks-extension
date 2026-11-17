@@ -36,9 +36,9 @@ describe("selfTestHelper", () => {
       c.stdout.emit("data", Buffer.from("ok\n"));
       c.emit("close", 0);
     });
-    await expect(selfTestHelper("/app/freelens", "/ext/bin/helper.js", spawn)).resolves.toBe(true);
+    await expect(selfTestHelper("/app/freelens", "/ext/bin/helper.mjs", spawn)).resolves.toBe(true);
     expect(calls[0].command).toBe("/app/freelens");
-    expect(calls[0].args).toEqual(["/ext/bin/helper.js", "--self-test"]);
+    expect(calls[0].args).toEqual(["/ext/bin/helper.mjs", "--self-test"]);
   });
 
   it("is false for exit code 9", async () => {
@@ -104,8 +104,8 @@ describe("installHelper", () => {
   });
 
   it("copies once and skips identical bytes", async () => {
-    const src = join(dir, "helper.js");
-    const dest = join(dir, "folder", "bin", "helper.js");
+    const src = join(dir, "helper.mjs");
+    const dest = join(dir, "folder", "bin", "helper.mjs");
     await writeFile(src, "console.log('v1');\n");
     await expect(installHelper(src, dest)).resolves.toBe(true);
     expect(await readFile(dest, "utf8")).toBe("console.log('v1');\n");
@@ -116,8 +116,8 @@ describe("installHelper", () => {
   });
 
   it("replaces a different file", async () => {
-    const src = join(dir, "helper.js");
-    const dest = join(dir, "bin", "helper.js");
+    const src = join(dir, "helper.mjs");
+    const dest = join(dir, "bin", "helper.mjs");
     await writeFile(src, "v2");
     await installHelper(src, dest);
     await writeFile(src, "v3");

@@ -23,6 +23,15 @@ const UNREADABLE = "Credentials file is unreadable";
 
 type Values = Record<string, string>;
 
+export interface SafeStorageCredentialsDeps {
+  safeStorage: SafeStorageLike;
+  filePath: string;
+  platform: NodeJS.Platform;
+  /** Called after an unreadable file was moved aside, so the UI can say why the accounts are gone. */
+  onRecovered?: () => void;
+  now?: () => Date;
+}
+
 /**
  * Extension-local replacement for the host's `Credentials` on hosts that lack it.
  * Values are encrypted with Electron `safeStorage` into one JSON file. Operations are
@@ -31,7 +40,7 @@ type Values = Record<string, string>;
 export class SafeStorageCredentials implements CredentialsLike {
   private queue: Promise<unknown> = Promise.resolve();
 
-  constructor(private readonly deps: { safeStorage: SafeStorageLike; filePath: string; platform: NodeJS.Platform }) {}
+  constructor(private readonly deps: SafeStorageCredentialsDeps) {}
 
   async isAvailable(): Promise<boolean> {
     const { safeStorage, platform } = this.deps;
@@ -55,7 +64,9 @@ export class SafeStorageCredentials implements CredentialsLike {
       try {
         return this.deps.safeStorage.decryptString(Buffer.from(encoded, "base64"));
       } catch {
-        throw new Error("Could not decrypt a credential");
+        // The encryption key changed (a reinstall, a new keychain): nothing in the file can be read any more.
+        await this.moveAside();
+        return undefined;
       }
     });
   }
@@ -108,6 +119,10 @@ export class SafeStorageCredentials implements CredentialsLike {
     }
   }
 
+  /**
+   * Reads the file. One that exists but cannot be parsed (zero-length after a power loss, damaged, another version)
+   * is moved aside and counts as empty, so the user can sign in again instead of being stuck.
+   */
   private async read(): Promise<Values> {
     let text: string;
     try {
@@ -116,20 +131,24 @@ export class SafeStorageCredentials implements CredentialsLike {
       if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return {};
       throw new Error(UNREADABLE);
     }
-    let parsed: unknown;
+    const values = parseFile(text);
+    if (values !== undefined) return values;
+    await this.moveAside();
+    return {};
+  }
+
+  /** Renames the file to `<file>.unreadable-<timestamp>` (0600) for inspection; the store starts empty. */
+  private async moveAside(): Promise<void> {
+    const { filePath } = this.deps;
+    const stamp = (this.deps.now?.() ?? new Date()).toISOString().replace(/[-:.]/g, "");
+    const aside = `${filePath}.unreadable-${stamp}`;
     try {
-      parsed = JSON.parse(text);
+      await fs.rename(filePath, aside);
     } catch {
       throw new Error(UNREADABLE);
     }
-    if (typeof parsed !== "object" || parsed === null) throw new Error(UNREADABLE);
-    const { version, values } = parsed as { version?: unknown; values?: unknown };
-    if (version !== FILE_VERSION || typeof values !== "object" || values === null || Array.isArray(values)) {
-      throw new Error(UNREADABLE);
-    }
-    const entries = Object.entries(values);
-    if (entries.some(([k, v]) => !KEY_PATTERN.test(k) || typeof v !== "string")) throw new Error(UNREADABLE);
-    return Object.fromEntries(entries) as Values;
+    await fs.chmod(aside, 0o600).catch(() => undefined);
+    this.deps.onRecovered?.();
   }
 
   private async write(values: Values): Promise<void> {
@@ -145,6 +164,24 @@ export class SafeStorageCredentials implements CredentialsLike {
       throw new Error("Could not write the credentials file");
     }
   }
+}
+
+/** The values of a well-formed file, or undefined. */
+function parseFile(text: string): Values | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  if (typeof parsed !== "object" || parsed === null) return undefined;
+  const { version, values } = parsed as { version?: unknown; values?: unknown };
+  if (version !== FILE_VERSION || typeof values !== "object" || values === null || Array.isArray(values)) {
+    return undefined;
+  }
+  const entries = Object.entries(values);
+  if (entries.some(([k, v]) => !KEY_PATTERN.test(k) || typeof v !== "string")) return undefined;
+  return Object.fromEntries(entries) as Values;
 }
 
 function assertKey(key: unknown): void {

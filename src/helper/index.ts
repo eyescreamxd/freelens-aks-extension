@@ -1,4 +1,4 @@
-// Plain Node entry, run as `ELECTRON_RUN_AS_NODE=1 <freelens> helper.js` from a kubeconfig exec plugin. It must not
+// Plain Node entry, run as `ELECTRON_RUN_AS_NODE=1 <freelens> helper.mjs` from a kubeconfig exec plugin. It must not
 // import `@freelensapp/extensions`, React, mobx or Electron.
 
 import { execCredential, type HelperRequest, type HelperResponse } from "./protocol";

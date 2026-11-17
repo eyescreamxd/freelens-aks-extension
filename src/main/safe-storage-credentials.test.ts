@@ -164,25 +164,73 @@ describe("SafeStorageCredentials", () => {
     expect(await c.keys()).toEqual(["k", "k3"]);
   });
 
-  describe("corrupt file", () => {
+  describe("unreadable file", () => {
+    const NOW = new Date("2026-11-17T10:20:30.456Z");
+    const ASIDE = "credentials.json.unreadable-20261117T102030456Z";
+    const makeRecovering = (safeStorage = fakeSafeStorage()) => {
+      const onRecovered = vi.fn();
+      const c = new SafeStorageCredentials({ safeStorage, filePath, platform: "win32", now: () => NOW, onRecovered });
+      return { c, onRecovered };
+    };
+
     const cases: Record<string, string> = {
+      "zero-length": "",
       "bad json": "{not json SECRETTEXT",
       "wrong version": JSON.stringify({ version: 2, values: {} }),
       "non-string value": JSON.stringify({ version: 1, values: { k: 5 } }),
       "missing values": JSON.stringify({ version: 1 }),
     };
     for (const [name, content] of Object.entries(cases)) {
-      it(`rejects everything and leaves the file untouched: ${name}`, async () => {
+      it(`moves the file aside and starts empty: ${name}`, async () => {
         await fs.mkdir(path.dirname(filePath), { recursive: true });
         await fs.writeFile(filePath, content);
-        const c = make();
-        for (const op of [() => c.get("k"), () => c.set("k", "v"), () => c.delete("k"), () => c.keys()]) {
-          const err = await op().catch((e: unknown) => e);
-          expect(err).toBeInstanceOf(Error);
-          expect((err as Error).message).toBe("Credentials file is unreadable");
-        }
-        expect(await fs.readFile(filePath, "utf8")).toBe(content);
+        const { c, onRecovered } = makeRecovering();
+        expect(await c.keys()).toEqual([]);
+        expect(await c.get("k")).toBeUndefined();
+        expect(onRecovered).toHaveBeenCalledTimes(1);
+        expect((await fs.readdir(path.dirname(filePath))).sort()).toEqual([ASIDE]);
+        expect(await fs.readFile(path.join(path.dirname(filePath), ASIDE), "utf8")).toBe(content);
+        await c.set("k", "v");
+        expect(await c.get("k")).toBe("v");
       });
     }
+
+    it.skipIf(process.platform === "win32")("keeps the moved-aside file at 0600", async () => {
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+      await fs.writeFile(filePath, "", { mode: 0o644 });
+      const { c } = makeRecovering();
+      await c.keys();
+      expect((await fs.stat(path.join(path.dirname(filePath), ASIDE))).mode & 0o777).toBe(0o600);
+    });
+
+    it("moves an undecryptable file aside on get, without leaking the value", async () => {
+      const writer = make();
+      await writer.set("k", "v");
+      await writer.set("other", "w");
+      const { c, onRecovered } = makeRecovering(
+        fakeSafeStorage({
+          decryptString: () => {
+            throw new Error("key changed SECRET");
+          },
+        }),
+      );
+      await expect(c.get("k")).resolves.toBeUndefined();
+      expect(onRecovered).toHaveBeenCalledTimes(1);
+      expect(await c.keys()).toEqual([]);
+      expect(await fs.readdir(path.dirname(filePath))).toEqual([ASIDE]);
+    });
+
+    it("rejects with a constant message when the file cannot be moved aside", async () => {
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+      await fs.writeFile(filePath, "{bad SECRETTEXT");
+      const { c, onRecovered } = makeRecovering();
+      const spy = vi.spyOn(fs, "rename").mockRejectedValueOnce(new Error("disk-secret-path"));
+      try {
+        await expect(c.keys()).rejects.toThrow(/^Credentials file is unreadable$/);
+      } finally {
+        spy.mockRestore();
+      }
+      expect(onRecovered).not.toHaveBeenCalled();
+    });
   });
 });

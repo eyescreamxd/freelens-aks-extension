@@ -60,4 +60,12 @@ describe("resolveCredentials", () => {
     await r.credentials.set("k", "v");
     expect(JSON.parse(await fs.readFile(path.join(folder, "credentials.json"), "utf8")).version).toBe(1);
   });
+
+  it("reports a moved-aside fallback file through onRecovered", async () => {
+    await fs.writeFile(path.join(folder, "credentials.json"), "");
+    const onRecovered = vi.fn();
+    const r = await resolveCredentials({ extension: {}, safeStorage, folder, platform: "win32", onRecovered });
+    expect(await r.credentials.keys()).toEqual([]);
+    expect(onRecovered).toHaveBeenCalledTimes(1);
+  });
 });

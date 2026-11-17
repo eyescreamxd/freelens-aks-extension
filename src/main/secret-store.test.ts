@@ -105,13 +105,13 @@ describe("SecretStore nonce, admin, clearAll", () => {
   it("keeps the nonce stable and rotates it", async () => {
     const { creds } = createFake();
     const store = new SecretStore(creds);
-    const n1 = await store.getOrCreateNonce();
+    const n1 = (await store.loadNonce()).nonce;
     expect(n1).toMatch(/^[0-9a-f]{64}$/);
-    expect(await store.getOrCreateNonce()).toBe(n1);
+    expect((await store.loadNonce()).nonce).toBe(n1);
     const n2 = await store.rotateNonce();
     expect(n2).toMatch(/^[0-9a-f]{64}$/);
     expect(n2).not.toBe(n1);
-    expect(await store.getOrCreateNonce()).toBe(n2);
+    expect((await store.loadNonce()).nonce).toBe(n2);
   });
 
   it("round-trips admin secrets under admin.<clusterKey>", async () => {
@@ -137,7 +137,7 @@ describe("SecretStore nonce, admin, clearAll", () => {
     const store = new SecretStore(creds);
     await store.writeMsalCache("x");
     await store.setAdmin("k", { token: "t" });
-    await store.getOrCreateNonce();
+    await store.loadNonce();
     await store.clearAll();
     expect(await creds.keys()).toEqual([]);
   });
@@ -151,11 +151,86 @@ describe("SecretStore nonce, admin, clearAll", () => {
     expect(await creds.keys()).toEqual([]);
   });
 
-  it("parallel getOrCreateNonce calls agree with the stored nonce", async () => {
+  it("parallel loadNonce calls agree with the stored nonce", async () => {
     const { creds, data } = createFake();
     const store = new SecretStore(creds);
-    const [a, b] = await Promise.all([store.getOrCreateNonce(), store.getOrCreateNonce()]);
+    const [a, b] = await Promise.all([store.loadNonce(), store.loadNonce()]).then((r) => r.map((x) => x.nonce));
     expect(a).toBe(b);
     expect(data.get("helper.nonce")).toBe(a);
+  });
+
+  it("regenerates a nonce that cannot be read, and reports it", async () => {
+    const { creds, data } = createFake();
+    data.set("helper.nonce", "old");
+    const get = creds.get.bind(creds);
+    creds.get = async (key: string) => {
+      if (key === "helper.nonce") throw new Error("Could not decrypt a credential");
+      return get(key);
+    };
+    const store = new SecretStore(creds);
+    const { nonce, regenerated } = await store.loadNonce();
+    expect(nonce).toMatch(/^[0-9a-f]{64}$/);
+    expect(regenerated).toBe(true);
+    expect(data.get("helper.nonce")).toBe(nonce);
+  });
+
+  it("regenerates a stored nonce that is not a nonce", async () => {
+    const { creds, data } = createFake();
+    data.set("helper.nonce", "");
+    const store = new SecretStore(creds);
+    const { nonce, regenerated } = await store.loadNonce();
+    expect(nonce).toMatch(/^[0-9a-f]{64}$/);
+    expect(regenerated).toBe(true);
+  });
+
+  it("reports an existing nonce as not regenerated", async () => {
+    const { creds } = createFake();
+    const store = new SecretStore(creds);
+    const first = await store.loadNonce();
+    expect(first.regenerated).toBe(false);
+    await expect(store.loadNonce()).resolves.toEqual({ nonce: first.nonce, regenerated: false });
+  });
+
+  it("fails when a new nonce cannot be stored either", async () => {
+    const { creds } = createFake();
+    creds.get = async () => {
+      throw new Error("denied");
+    };
+    creds.set = async () => {
+      throw new Error("denied");
+    };
+    const store = new SecretStore(creds);
+    await expect(store.loadNonce()).rejects.toThrow("denied");
+  });
+});
+
+describe("SecretStore admin cache ordering", () => {
+  it("runs an admin write queued before clearAll first, so clearAll removes it", async () => {
+    const { creds, data } = createFake();
+    const slowSet = creds.set.bind(creds);
+    creds.set = async (key: string, value: string) => {
+      await new Promise((r) => setTimeout(r, 5));
+      await slowSet(key, value);
+    };
+    const store = new SecretStore(creds);
+    const write = store.setAdmin("k1", { token: "adm" });
+    await store.clearAll();
+    await write;
+    expect(data.has("admin.k1")).toBe(false);
+  });
+
+  it("runs an admin delete after an MSAL write queued before it", async () => {
+    const { creds, calls } = createFake();
+    const store = new SecretStore(creds);
+    await Promise.all([store.writeMsalCache("x"), store.deleteAdmin("k1")]);
+    expect(calls.at(-1)).toBe("delete:admin.k1");
+  });
+
+  it("drain waits for every queued operation", async () => {
+    const { creds, data } = createFake();
+    const store = new SecretStore(creds);
+    void store.setAdmin("k1", { token: "adm" });
+    await store.drain();
+    expect(data.has("admin.k1")).toBe(true);
   });
 });

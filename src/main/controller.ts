@@ -24,6 +24,8 @@ export interface ControllerDeps {
     readonly lastRefresh?: string;
   };
   initial: Pick<AksStatus, "storage" | "storageSource" | "helper" | "endpoint">;
+  /** Called with the keys of clusters a refresh no longer lists, to drop their admin cache. */
+  onClustersRemoved?: (keys: string[]) => Promise<void>;
   now?: () => Date;
 }
 
@@ -41,6 +43,8 @@ export class AksController {
   private lock: Promise<void> | undefined;
   /** Bumped by every exclusive task, so a run that began before it drops its results. */
   private epoch = 0;
+  /** Set on deactivation: no refresh starts, and a run in flight drops its results. */
+  private disposed = false;
 
   constructor(private readonly deps: ControllerDeps) {
     this.state = {
@@ -122,13 +126,21 @@ export class AksController {
     }
   }
 
+  /** Stops the pipeline on deactivation: no refresh starts any more, and a run in flight drops its results. */
+  dispose(): void {
+    this.disposed = true;
+    this.epoch++;
+  }
+
   /** Joins the refresh in flight, or starts one. */
   refresh(): Promise<void> {
+    if (this.disposed) return Promise.resolve();
     return this.current ?? this.start();
   }
 
   /** Guarantees a refresh that starts after this call, e.g. after a sign-in; callers meanwhile share it. */
   refreshAfterChange(): Promise<void> {
+    if (this.disposed) return Promise.resolve();
     if (this.current === undefined) return this.start();
     this.pending ??= this.current
       .catch(() => undefined)
@@ -162,6 +174,7 @@ export class AksController {
 
   private async afterLock(): Promise<void> {
     while (this.lock) await this.lock;
+    if (this.disposed) return;
     const executing = this.run();
     this.executing = executing;
     try {
@@ -177,16 +190,20 @@ export class AksController {
     try {
       const result = await this.deps.discovery.refresh();
       if (epoch !== this.epoch) {
-        // An exclusive task (a sign-out) started meanwhile: these results predate it.
+        // An exclusive task (a sign-out) or deactivation came meanwhile: these results predate it.
         this.update({ refreshing: false });
         return;
       }
       const lastRefresh = (this.deps.now?.() ?? new Date()).toISOString();
-      this.deps.store.setClusters(Object.fromEntries(result.clusters.map((c) => [c.key, c])));
+      const next = Object.fromEntries(result.clusters.map((c) => [c.key, c]));
+      const vanished = Object.keys(this.deps.store.clusters).filter((key) => !Object.hasOwn(next, key));
+      this.deps.store.setClusters(next);
       this.deps.store.setLastRefresh(lastRefresh);
       // Labels read usernames, so accounts go first.
       this.state = { ...this.state, accounts: result.accounts, lastRefresh };
       await this.applyAll();
+      // A deleted cluster, or one the accounts lost access to, keeps no admin certificate behind.
+      if (vanished.length > 0) await this.deps.onClustersRemoved?.(vanished);
       this.update({ refreshing: false, error: undefined });
     } catch (error) {
       this.update({ refreshing: false, error: errorMessage(error) });

@@ -94,7 +94,12 @@ function setup(over: { signOut?: { last: boolean } } = {}) {
       signOut: vi.fn(log("signOut", over.signOut ?? { last: false })),
     },
     discovery: { refreshClusterConfig: vi.fn(log("refreshClusterConfig")) },
-    broker: { resetAdmin: vi.fn(log("resetAdmin")) },
+    broker: {
+      resetAdmin: vi.fn(log("resetAdmin")),
+      invalidateAll: vi.fn(() => {
+        calls.push("invalidateAll");
+      }),
+    },
     catalog: { clear: vi.fn(log("catalog.clear")) },
     secrets: {
       rotateNonce: vi.fn(log("rotateNonce", "f".repeat(64))),
@@ -121,10 +126,10 @@ describe("createHandlers", () => {
     await expect(handlers.status()).resolves.toEqual({ ok: true, value: STATUS });
   });
 
-  it("refreshCluster resets admin before refreshing the cluster config, then applies", async () => {
+  it("refreshCluster invalidates in-flight admin fetches and resets admin before refreshing the config", async () => {
     const { handlers, deps, calls } = setup();
     await expect(handlers.refreshCluster("k1")).resolves.toEqual({ ok: true, value: undefined });
-    expect(calls).toEqual(["resetAdmin", "refreshClusterConfig", "applyAll"]);
+    expect(calls).toEqual(["invalidateAll", "resetAdmin", "refreshClusterConfig", "applyAll"]);
     expect(deps.discovery.refreshClusterConfig).toHaveBeenCalledWith(deps.store.clusters.k1);
   });
 
@@ -138,14 +143,21 @@ describe("createHandlers", () => {
   it("signOut of the last account clears the catalog, then rotates the nonce and hands it to the server", async () => {
     const { handlers, deps, calls, store } = setup({ signOut: { last: true } });
     await expect(handlers.signOut("a")).resolves.toMatchObject({ ok: true });
-    expect(calls.slice(0, 5)).toEqual(["exclusive", "signOut", "catalog.clear", "rotateNonce", "setNonce"]);
+    expect(calls.slice(0, 6)).toEqual([
+      "exclusive",
+      "invalidateAll",
+      "signOut",
+      "catalog.clear",
+      "rotateNonce",
+      "setNonce",
+    ]);
     expect(deps.setNonce).toHaveBeenCalledWith("f".repeat(64));
     expect(store.clusters).toEqual({});
     expect(deps.controller.refreshAfterChange).not.toHaveBeenCalled();
     expect(deps.forgetAccount).toHaveBeenCalledWith("a");
   });
 
-  it("signOut of one of several accounts prunes locally first, then refreshes and drops what vanished", async () => {
+  it("signOut of one of several accounts prunes locally first, then refreshes (which forgets what vanished)", async () => {
     const { handlers, deps, calls, store } = setup();
     store.clusters = { k1: cluster("k1", ["a", "b"]), k2: cluster("k2", ["a"]), k3: cluster("k3", ["b"]) };
     deps.controller.refreshAfterChange.mockImplementationOnce(async () => {
@@ -155,12 +167,12 @@ describe("createHandlers", () => {
     await expect(handlers.signOut("a")).resolves.toMatchObject({ ok: true });
     expect(calls).toEqual([
       "exclusive",
+      "invalidateAll",
       "signOut",
       "dropAccount:a",
       "deleteAdmin:k2",
       "applyAll",
       "refreshAfterChange",
-      "deleteAdmin:k3",
     ]);
     expect(deps.catalog.clear).not.toHaveBeenCalled();
     expect(deps.secrets.rotateNonce).not.toHaveBeenCalled();
@@ -348,7 +360,7 @@ describe("last sign-out against a refresh in flight", () => {
       let nonce = "n".repeat(64);
       const catalog = new AksCatalog({
         writer,
-        exec: async () => ({ execPath: "/node", helperPath: "/helper.js", endpoint: "ep", nonce }),
+        exec: async () => ({ execPath: "/node", helperPath: "/helper.mjs", endpoint: "ep", nonce }),
         usernameOf: (id) => controller.usernameOf(id),
         getInfo: () => ({ endpoints: { public: { server: "https://k1:443", certificateAuthorityData: "" } } }),
         getOverrides: () => undefined,
@@ -369,7 +381,7 @@ describe("last sign-out against a refresh in flight", () => {
           signOut: vi.fn(async () => ({ last: true })),
         },
         discovery: { refreshClusterConfig: vi.fn() },
-        broker: { resetAdmin: vi.fn() },
+        broker: { resetAdmin: vi.fn(), invalidateAll: vi.fn() },
         catalog,
         secrets: { rotateNonce: async () => "r".repeat(64), deleteAdmin: vi.fn() },
         store,

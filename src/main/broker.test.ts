@@ -234,4 +234,54 @@ describe("CredentialBroker admin", () => {
     await s.broker.resolve("k1");
     expect(s.listAdminCredential).toHaveBeenCalledTimes(1);
   });
+
+  /** An ARM fetch the test releases by hand, to interleave a reset or sign-out with it. */
+  function gatedFetch(s: ReturnType<typeof setup>) {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    s.listAdminCredential.mockImplementationOnce(async () => {
+      await gate;
+      return kubeconfigB64();
+    });
+    return () => release();
+  }
+
+  it("does not cache an admin fetch that resolves after resetAdmin, and fails that request", async () => {
+    const s = setup(admin);
+    const release = gatedFetch(s);
+    const pending = s.broker.resolve("k1");
+    await vi.waitFor(() => expect(s.listAdminCredential).toHaveBeenCalledTimes(1));
+    await s.broker.resetAdmin("k1");
+    release();
+    await expect(pending).rejects.toThrow("Admin credentials were reset");
+    expect(s.store.has("k1")).toBe(false);
+  });
+
+  it("does not cache an admin fetch that resolves after invalidateAll (sign-out)", async () => {
+    const s = setup(admin);
+    const release = gatedFetch(s);
+    const pending = s.broker.resolve("k1");
+    await vi.waitFor(() => expect(s.listAdminCredential).toHaveBeenCalledTimes(1));
+    s.broker.invalidateAll();
+    s.store.clear(); // the last sign-out's clearAll
+    release();
+    await expect(pending).rejects.toThrow("Admin credentials were reset");
+    expect(s.store.size).toBe(0);
+  });
+
+  it("starts a new fetch after resetAdmin instead of joining the stale one", async () => {
+    const s = setup(admin);
+    const release = gatedFetch(s);
+    const stale = s.broker.resolve("k1").catch(() => undefined);
+    await vi.waitFor(() => expect(s.listAdminCredential).toHaveBeenCalledTimes(1));
+    await s.broker.resetAdmin("k1");
+    await expect(s.broker.resolve("k1")).resolves.toMatchObject({ clientKeyData: KEY_PEM });
+    expect(s.listAdminCredential).toHaveBeenCalledTimes(2);
+    release();
+    await stale;
+    // The fresh fetch cached its secret; the stale one did not overwrite or remove it.
+    expect(s.store.has("k1")).toBe(true);
+  });
 });

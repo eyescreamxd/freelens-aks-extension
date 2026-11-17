@@ -19,6 +19,7 @@ export const CHUNK_BYTES = 60_000;
 
 const COUNT_KEY = "msal.cache.count";
 const NONCE_KEY = "helper.nonce";
+const NONCE_PATTERN = /^[0-9a-f]{64}$/;
 const chunkKey = (i: number): string => `msal.cache.${i}`;
 const adminKey = (clusterKey: string): string => `admin.${clusterKey}`;
 
@@ -50,7 +51,7 @@ export class SecretStore {
     return this.creds.isAvailable();
   }
 
-  /** Runs `task` after every earlier MSAL-cache operation settled. */
+  /** Runs `task` after every earlier operation (MSAL cache, admin cache, nonce, clearAll) settled. */
   private enqueue<T>(task: () => Promise<T>): Promise<T> {
     const run = this.queue.then(task, task);
     this.queue = run.catch(() => undefined);
@@ -81,31 +82,52 @@ export class SecretStore {
     });
   }
 
-  async getAdmin(clusterKey: string): Promise<AdminSecret | undefined> {
-    const raw = await this.creds.get(adminKey(clusterKey));
-    if (raw === undefined) return undefined;
-    try {
-      const parsed: unknown = JSON.parse(raw);
-      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
-      return parsed as AdminSecret;
-    } catch {
-      return undefined;
-    }
+  /** Resolves once every operation queued so far has settled; used on deactivation. */
+  drain(): Promise<void> {
+    return this.queue.then(() => undefined);
   }
 
+  getAdmin(clusterKey: string): Promise<AdminSecret | undefined> {
+    return this.enqueue(async () => {
+      const raw = await this.creds.get(adminKey(clusterKey));
+      if (raw === undefined) return undefined;
+      try {
+        const parsed: unknown = JSON.parse(raw);
+        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
+        return parsed as AdminSecret;
+      } catch {
+        return undefined;
+      }
+    });
+  }
+
+  /** Queued, so a clearAll() or deleteAdmin() requested after this call runs after the write and removes it. */
   setAdmin(clusterKey: string, secret: AdminSecret): Promise<void> {
-    return this.creds.set(adminKey(clusterKey), JSON.stringify(secret));
+    return this.enqueue(() => this.creds.set(adminKey(clusterKey), JSON.stringify(secret)));
   }
 
   deleteAdmin(clusterKey: string): Promise<void> {
-    return this.creds.delete(adminKey(clusterKey));
+    return this.enqueue(() => this.creds.delete(adminKey(clusterKey)));
   }
 
-  getOrCreateNonce(): Promise<string> {
+  /**
+   * Returns the stored nonce, or creates one. A nonce that cannot be read (a keychain refusal, a changed encryption
+   * key) or is malformed is replaced, and `regenerated` says so: every kubeconfig then needs rewriting, which the
+   * activation's catalog apply does. Fails only when a new nonce cannot be stored either.
+   */
+  loadNonce(): Promise<{ nonce: string; regenerated: boolean }> {
     return this.enqueue(async () => {
-      const existing = await this.creds.get(NONCE_KEY);
-      if (existing !== undefined) return existing;
-      return this.storeNewNonce();
+      let existing: string | undefined;
+      let unreadable = false;
+      try {
+        existing = await this.creds.get(NONCE_KEY);
+      } catch {
+        unreadable = true;
+      }
+      if (existing !== undefined && NONCE_PATTERN.test(existing)) return { nonce: existing, regenerated: false };
+      const regenerated = unreadable || existing !== undefined;
+      if (unreadable) await this.creds.delete(NONCE_KEY).catch(() => undefined);
+      return { nonce: await this.storeNewNonce(), regenerated };
     });
   }
 

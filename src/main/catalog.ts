@@ -28,8 +28,9 @@ export class AksCatalog {
 
   constructor(private readonly deps: CatalogDeps) {}
 
-  find(key: string): AksCluster | undefined {
-    return this.known.get(key);
+  /** Resolves once every apply and clear queued so far has settled; used on deactivation. */
+  drain(): Promise<void> {
+    return this.queue;
   }
 
   /** Serialized with clear(): overlapping calls run one after another, a rejection does not block the next. */

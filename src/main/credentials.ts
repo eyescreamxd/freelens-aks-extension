@@ -19,6 +19,8 @@ export async function resolveCredentials(deps: {
   safeStorage: SafeStorageLike;
   folder: string;
   platform: NodeJS.Platform;
+  /** Called when the fallback file was unreadable and moved aside. */
+  onRecovered?: () => void;
 }): Promise<ResolvedCredentials> {
   const filePath = path.join(deps.folder, "credentials.json");
   const host = deps.hostCredentials;
@@ -32,7 +34,12 @@ export async function resolveCredentials(deps: {
     return { credentials, source: "host" };
   }
   return {
-    credentials: new SafeStorageCredentials({ safeStorage: deps.safeStorage, filePath, platform: deps.platform }),
+    credentials: new SafeStorageCredentials({
+      safeStorage: deps.safeStorage,
+      filePath,
+      platform: deps.platform,
+      onRecovered: deps.onRecovered,
+    }),
     source: "safeStorage",
   };
 }

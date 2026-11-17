@@ -31,7 +31,7 @@ export interface HandlerDeps {
   >;
   auth: Pick<AuthService, "addAccount" | "signInTenant" | "signOut">;
   discovery: Pick<DiscoveryService, "refreshClusterConfig">;
-  broker: Pick<CredentialBroker, "resetAdmin">;
+  broker: Pick<CredentialBroker, "resetAdmin" | "invalidateAll">;
   catalog: Pick<AksCatalog, "clear">;
   secrets: Pick<SecretStore, "rotateNonce" | "deleteAdmin">;
   store: {
@@ -149,9 +149,10 @@ export function createHandlers(deps: HandlerDeps): AksHandlers {
     signOut: (accountId) =>
       run(async () => {
         if (!isNonEmptyString(accountId)) throw new Error("Invalid arguments");
-        const before = Object.keys(store.clusters);
         // Exclusive: a refresh that read the accounts before the sign-out must not bring them back.
-        const { last, revoked } = await controller.exclusive(async () => {
+        const last = await controller.exclusive(async () => {
+          // No admin fetch in flight may write its secret back after the keys are deleted below.
+          deps.broker.invalidateAll();
           const { last } = await deps.auth.signOut(accountId);
           deps.forgetAccount(accountId);
           if (last) {
@@ -161,21 +162,19 @@ export function createHandlers(deps: HandlerDeps): AksHandlers {
             deps.setNonce(await deps.secrets.rotateNonce());
             await controller.cleanupOrphans();
             controller.update({ accounts: [] });
-            return { last, revoked: [] as string[] };
+            return last;
           }
           controller.dropAccount(accountId);
           // Local first, so a failing refresh below cannot leave the account's clusters or admin cache usable.
           const revoked = pruneAccount(accountId);
           for (const key of revoked) await deps.secrets.deleteAdmin(key);
           await controller.applyAll();
-          return { last, revoked };
+          return last;
         });
         if (last) return;
-        // The refresh stores the clusters the other accounts still see and applies the catalog.
+        // The refresh stores the clusters the other accounts still see, applies the catalog and drops the admin
+        // cache of the clusters that vanished.
         await controller.refreshAfterChange();
-        for (const key of before) {
-          if (!revoked.includes(key) && !Object.hasOwn(store.clusters, key)) await deps.secrets.deleteAdmin(key);
-        }
       }),
 
     refresh: () => run(() => controller.refresh()),
@@ -183,6 +182,8 @@ export function createHandlers(deps: HandlerDeps): AksHandlers {
     refreshCluster: (clusterKey) =>
       run(async () => {
         const cluster = knownCluster(clusterKey);
+        // The cluster's endpoints are about to change: no admin fetch begun before may store its result.
+        deps.broker.invalidateAll();
         await deps.broker.resetAdmin(cluster.key);
         await deps.discovery.refreshClusterConfig(cluster);
         await controller.applyAll();
@@ -204,9 +205,9 @@ export function createHandlers(deps: HandlerDeps): AksHandlers {
   };
 }
 
-/** Handlers for a host without usable secure storage: status only, everything else refused. */
-export function createUnavailableHandlers(status: () => AksStatus): AksHandlers {
-  const refuse = async (): Promise<IpcResult<never>> => ({ ok: false, error: UNAVAILABLE });
+/** Handlers for a host without usable secure storage, or a failed activation: status only, everything else refused. */
+export function createUnavailableHandlers(status: () => AksStatus, reason: string = UNAVAILABLE): AksHandlers {
+  const refuse = async (): Promise<IpcResult<never>> => ({ ok: false, error: reason });
   return {
     status: async () => ({ ok: true, value: status() }),
     addAccount: refuse,
@@ -219,7 +220,7 @@ export function createUnavailableHandlers(status: () => AksStatus): AksHandlers 
   };
 }
 
-type Handle = (channel: string, handler: (event: unknown, ...args: unknown[]) => Promise<unknown>) => void;
+export type Handle = (channel: string, handler: (event: unknown, ...args: unknown[]) => Promise<unknown>) => void;
 
 /** Registers every request channel of `IPC` (all but the `statusChanged` broadcast) with `handle`. */
 export function bindHandlers(handle: Handle, handlers: AksHandlers): void {

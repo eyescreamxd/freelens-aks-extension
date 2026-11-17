@@ -78,15 +78,21 @@ function setup(results: Array<Promise<DiscoveryResult> | DiscoveryResult> = []) 
       if (i >= 0) files.splice(i, 1);
     }),
   };
+  const removedClusters: string[][] = [];
+  const onClustersRemoved = vi.fn(async (keys: string[]) => {
+    calls.push(`forget:${keys.join(",")}`);
+    removedClusters.push(keys);
+  });
   const controller = new AksController({
     discovery,
     catalog,
     writer,
     store,
+    onClustersRemoved,
     now: () => new Date("2026-11-17T10:00:00Z"),
     initial: { storage: "available", storageSource: "host", helper: "ok", endpoint: "ok" },
   });
-  return { controller, store, discovery, catalog, writer, files, calls };
+  return { controller, store, discovery, catalog, writer, files, calls, onClustersRemoved, removedClusters };
 }
 
 describe("AksController.refresh", () => {
@@ -278,5 +284,50 @@ describe("errorMessage", () => {
     expect(errorMessage(new Error("boom"))).toBe("boom");
     expect(errorMessage("not an error")).toBe("Unexpected error");
     expect(errorMessage(new Error("x".repeat(1000))).length).toBeLessThanOrEqual(300);
+  });
+});
+
+describe("AksController vanished clusters", () => {
+  it("forgets the admin cache of clusters that vanish in a normal refresh", async () => {
+    const { controller, removedClusters } = setup([
+      { clusters: [cluster("k1"), cluster("k2")], accounts: [account("a")] },
+      { clusters: [cluster("k2")], accounts: [account("a")] },
+    ]);
+    await controller.refresh();
+    expect(removedClusters).toEqual([]);
+    await controller.refresh();
+    expect(removedClusters).toEqual([["k1"]]);
+  });
+
+  it("does not forget anything when no cluster vanished", async () => {
+    const { controller, onClustersRemoved } = setup([
+      { clusters: [cluster("k1")], accounts: [account("a")] },
+      { clusters: [cluster("k1")], accounts: [account("a")] },
+    ]);
+    await controller.refresh();
+    await controller.refresh();
+    expect(onClustersRemoved).not.toHaveBeenCalled();
+  });
+});
+
+describe("AksController.dispose", () => {
+  it("starts no refresh after dispose", async () => {
+    const { controller, discovery } = setup([{ clusters: [cluster("k1")], accounts: [] }]);
+    controller.dispose();
+    await controller.refresh();
+    await controller.refreshAfterChange();
+    expect(discovery.refresh).not.toHaveBeenCalled();
+  });
+
+  it("drops the results of a run that finishes after dispose", async () => {
+    const gate = deferred<DiscoveryResult>();
+    const { controller, store, catalog } = setup([gate.promise]);
+    const running = controller.refresh();
+    await Promise.resolve();
+    controller.dispose();
+    gate.resolve({ clusters: [cluster("late")], accounts: [account("a")] });
+    await running;
+    expect(store.setClusters).not.toHaveBeenCalled();
+    expect(catalog.apply).not.toHaveBeenCalled();
   });
 });

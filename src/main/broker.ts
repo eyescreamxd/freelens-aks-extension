@@ -48,8 +48,15 @@ function toStatus(secret: AdminSecret, expiry: Date | undefined): ExecCredential
   return status;
 }
 
+/** Thrown to a request whose admin fetch was overtaken by a reset or a sign-out; nothing was cached. */
+const RESET_DURING_FETCH = "Admin credentials were reset during the request; try again";
+
 export class CredentialBroker {
   private readonly inflight = new Map<string, Promise<ExecCredentialStatus>>();
+  /** Bumped by invalidateAll(): sign-out, refresh of a cluster config, deactivation. */
+  private epoch = 0;
+  /** Bumped per cluster by resetAdmin(). */
+  private readonly generations = new Map<string, number>();
 
   constructor(private readonly deps: CredentialBrokerDeps) {}
 
@@ -73,8 +80,21 @@ export class CredentialBroker {
     return this.admin(clusterKey, cluster, overrides, accountId);
   }
 
+  /** Drops the cached admin secret; a fetch in flight for this cluster neither caches nor answers. */
   async resetAdmin(clusterKey: string): Promise<void> {
+    this.generations.set(clusterKey, (this.generations.get(clusterKey) ?? 0) + 1);
+    this.inflight.delete(clusterKey);
     await this.deps.secrets.deleteAdmin(clusterKey);
+  }
+
+  /** Every admin fetch in flight neither caches nor answers; later requests start fresh. */
+  invalidateAll(): void {
+    this.epoch++;
+    this.inflight.clear();
+  }
+
+  private generationOf(key: string): string {
+    return `${this.epoch}:${this.generations.get(key) ?? 0}`;
   }
 
   private async entra(cluster: AksCluster, accountId: string): Promise<ExecCredentialStatus> {
@@ -99,7 +119,9 @@ export class CredentialBroker {
   ): Promise<ExecCredentialStatus> {
     const existing = this.inflight.get(key);
     if (existing) return existing;
-    const run = this.loadAdmin(key, cluster, overrides, accountId).finally(() => this.inflight.delete(key));
+    const run: Promise<ExecCredentialStatus> = this.loadAdmin(key, cluster, overrides, accountId).finally(() => {
+      if (this.inflight.get(key) === run) this.inflight.delete(key);
+    });
     this.inflight.set(key, run);
     return run;
   }
@@ -110,6 +132,7 @@ export class CredentialBroker {
     overrides: ClusterOverrides | undefined,
     accountId: string,
   ): Promise<ExecCredentialStatus> {
+    const generation = this.generationOf(key);
     const cached = await this.deps.secrets.getAdmin(key);
     if (cached && isUsable(cached)) {
       if (cached.clientCertificateData === undefined) return toStatus(cached, undefined);
@@ -125,6 +148,9 @@ export class CredentialBroker {
       .listAdminCredential(cluster.tenantId, cluster.resourceId, server);
     const { secret } = parseAksKubeconfig(kubeconfig);
     if (!isUsable(secret)) throw new Error("Cluster admin credential contains no usable credential");
+    // Checked and queued in one synchronous step: a reset or sign-out after this point is queued behind the write in
+    // SecretStore and removes it; one before it means this secret must be neither stored nor handed out.
+    if (this.generationOf(key) !== generation) throw new Error(RESET_DURING_FETCH);
     await this.deps.secrets.setAdmin(key, secret);
     const expiry = secret.clientCertificateData === undefined ? undefined : certExpiry(secret.clientCertificateData);
     return toStatus(secret, expiry);
