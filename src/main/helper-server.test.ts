@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -224,6 +224,140 @@ describe("HelperServer", () => {
     await server.start();
     await server.stop();
     await expect(ask(endpoint, "x\n")).rejects.toThrow();
+  });
+});
+
+describe("HelperServer robustness", () => {
+  it("answers a request line split across several writes", async () => {
+    const { server, endpoint } = makeServer();
+    await server.start();
+    const line = `${JSON.stringify({ nonce: NONCE, clusterKey: "known" })}\n`;
+    const raw = await new Promise<string>((resolve, reject) => {
+      const socket = net.connect(endpoint);
+      let data = "";
+      socket.setEncoding("utf8");
+      socket.on("data", (chunk) => {
+        data += chunk;
+      });
+      socket.on("error", reject);
+      socket.on("close", () => resolve(data));
+      socket.write(line.slice(0, 10));
+      setTimeout(() => socket.write(line.slice(10)), 20);
+    });
+    expect(JSON.parse(raw)).toMatchObject({ ok: true });
+  });
+
+  it("resolves once when more data follows the request line", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const resolve = vi.fn(async () => {
+      await gate;
+      return { token: "t0k" };
+    });
+    const { server, endpoint } = makeServer({ resolve });
+    await server.start();
+    const line = `${JSON.stringify({ nonce: NONCE, clusterKey: "known" })}\n`;
+    const answered = new Promise<string>((done, reject) => {
+      const socket = net.connect(endpoint);
+      let data = "";
+      socket.setEncoding("utf8");
+      socket.on("data", (chunk) => {
+        data += chunk;
+      });
+      socket.on("error", reject);
+      socket.on("close", () => done(data));
+      socket.write(line);
+      setTimeout(() => socket.write(line), 20);
+    });
+    await new Promise((r) => setTimeout(r, 60));
+    release();
+    expect(JSON.parse(await answered)).toMatchObject({ ok: true });
+    expect(resolve).toHaveBeenCalledTimes(1);
+  });
+
+  it("caps a long resolver message", async () => {
+    const { server, endpoint } = makeServer({
+      resolve: async () => {
+        throw new Error("x".repeat(5000));
+      },
+    });
+    await server.start();
+    const response = await call(endpoint, NONCE, "known");
+    expect(response.ok).toBe(false);
+    expect((response as { error: string }).error.length).toBeLessThanOrEqual(300);
+  });
+
+  it("never echoes the nonce on any failure path", async () => {
+    const nonce = "f".repeat(64);
+    const { server, endpoint } = makeServer({
+      getNonce: () => nonce,
+      resolve: async () => {
+        throw new Error("No access to this cluster's configuration");
+      },
+    });
+    await server.start();
+    for (const key of ["known", "unknown"]) {
+      expect(await ask(endpoint, `${JSON.stringify({ nonce, clusterKey: key })}\n`)).not.toContain(nonce);
+    }
+    expect(await ask(endpoint, `{"nonce":"${nonce}"}\n`)).not.toContain(nonce);
+  });
+
+  it("closes a connection the client keeps half open after the reply", async () => {
+    const { server, endpoint } = makeServer({ idleMs: 50 });
+    await server.start();
+    const closed = await new Promise<boolean>((resolve) => {
+      const socket = net.connect({ path: endpoint, allowHalfOpen: true });
+      socket.on("error", () => undefined);
+      socket.on("close", () => resolve(true));
+      socket.resume();
+      socket.write(`${JSON.stringify({ nonce: NONCE, clusterKey: "known" })}\n`);
+      // The client keeps its side open. Writing well after the idle time finds the server side gone.
+      socket.once("end", () => setTimeout(() => socket.write("still here\n"), 300));
+      setTimeout(() => resolve(false), 2000);
+    });
+    expect(closed).toBe(true);
+  });
+
+  it("refuses a second start instead of leaking a server", async () => {
+    const { server, endpoint } = makeServer();
+    await server.start();
+    await expect(server.start()).rejects.toThrow("already started");
+    await server.stop();
+    await expect(ask(endpoint, "x\n")).rejects.toThrow();
+  });
+
+  it.skipIf(!posix)("reports a watchdog relisten through onListen", async () => {
+    const onListen = vi.fn();
+    const { server, endpoint } = makeServer({ watchdogMs: 30, onListen });
+    await server.start();
+    expect(onListen).not.toHaveBeenCalled();
+    rmSync(endpoint);
+    await new Promise((r) => setTimeout(r, 200));
+    expect(onListen).toHaveBeenCalled();
+  });
+
+  it.skipIf(!posix || process.getuid?.() === 0)("keeps a socket file it cannot probe for another reason", async () => {
+    const endpoint = makeEndpoint();
+    const child = spawn(
+      process.execPath,
+      ["-e", `require("net").createServer().listen(process.argv[1], () => console.log("up"))`, endpoint],
+      { stdio: ["ignore", "pipe", "inherit"] },
+    );
+    await new Promise<void>((resolve, reject) => {
+      child.once("error", reject);
+      child.stdout.once("data", () => resolve());
+    });
+    try {
+      // A live server whose file refuses us (EACCES) is not proven dead: its file must survive.
+      chmodSync(endpoint, 0);
+      const { server } = makeServer({ endpoint });
+      await expect(server.start()).rejects.toBeInstanceOf(EndpointInUseError);
+      expect(existsSync(endpoint)).toBe(true);
+    } finally {
+      child.kill("SIGKILL");
+    }
   });
 });
 

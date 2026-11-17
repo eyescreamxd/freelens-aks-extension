@@ -27,6 +27,7 @@ import type { CredentialsLike } from "./secret-store";
 const INVALID_CLIENT_ID_NOTICE = "Invalid client ID in settings; using the default";
 const REASSIGNED_NOTICE = "The credential endpoint was reassigned; kubeconfigs were rewritten";
 const RECOVERED_NOTICE = "The credentials file was unreadable and was moved aside; sign in again";
+const REOPEN_FAILED = "Credential endpoint could not be reopened";
 const NONCE_NOTICE = "The helper secret could not be read and was replaced; kubeconfigs were rewritten";
 
 /** How long deactivation waits for activation and background work (refresh, catalog, secret writes) to settle. */
@@ -257,8 +258,14 @@ export default class AksMain extends Main.LensExtension {
                 getNonce: () => nonce,
                 resolve: (key) => broker.resolve(key),
                 isKnown: (key) => Object.hasOwn(store.clusters, key),
-                onError: () =>
-                  controller.update({ endpoint: "failed", error: "Credential endpoint could not be reopened" }),
+                onError: () => controller.update({ endpoint: "failed", error: REOPEN_FAILED }),
+                // Clears only the error the watchdog itself reported, not a refresh error shown meanwhile.
+                onListen: () =>
+                  controller.update(
+                    controller.status().error === REOPEN_FAILED
+                      ? { endpoint: "ok", error: undefined }
+                      : { endpoint: "ok" },
+                  ),
               }),
           });
           if (!alive()) {

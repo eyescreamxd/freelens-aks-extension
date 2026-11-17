@@ -8,6 +8,7 @@ import {
   type HelperResponse,
   MAX_REQUEST_BYTES,
 } from "../helper/protocol";
+import { errorMessage } from "./controller";
 
 export type Resolve = (clusterKey: string) => Promise<ExecCredentialStatus>;
 
@@ -54,6 +55,8 @@ export interface HelperServerDeps {
   deadlineMs?: number;
   /** Called when the watchdog cannot listen again; the next tick retries. */
   onError?: (error: unknown) => void;
+  /** Called when the watchdog listened again, after a vanished socket file or an earlier failure. */
+  onListen?: () => void;
 }
 
 function nonceMatches(expected: string, given: string): boolean {
@@ -76,7 +79,10 @@ function parseRequest(line: string): HelperRequest | undefined {
   }
 }
 
-/** Probes whether a live server answers on a unix socket path. */
+/**
+ * Probes whether a live server answers on a unix socket path. Only a refused connection proves the file stale; any
+ * other failure (a file we may not open, say) counts as live, so the caller moves to a new endpoint instead.
+ */
 function isLive(endpoint: string): Promise<boolean> {
   return new Promise((resolve) => {
     const probe = net.connect(endpoint);
@@ -84,7 +90,7 @@ function isLive(endpoint: string): Promise<boolean> {
       probe.destroy();
       resolve(true);
     });
-    probe.once("error", () => resolve(false));
+    probe.once("error", (error: NodeJS.ErrnoException) => resolve(error.code !== "ECONNREFUSED"));
   });
 }
 
@@ -99,6 +105,7 @@ export class HelperServer {
   constructor(private readonly deps: HelperServerDeps) {}
 
   async start(): Promise<void> {
+    if (this.server || this.watchdog) throw new Error("Credential server already started");
     this.stopped = false;
     await this.listen();
     if (process.platform === "win32") return;
@@ -181,13 +188,18 @@ export class HelperServer {
     if (this.stopped) return;
     try {
       await this.listen();
+      if (this.server) this.report(() => this.deps.onListen?.());
     } catch (error) {
       // `server` stays undefined, so the next watchdog tick tries again.
-      try {
-        this.deps.onError?.(error);
-      } catch {
-        // A failing reporter must not stop the watchdog.
-      }
+      this.report(() => this.deps.onError?.(error));
+    }
+  }
+
+  private report(callback: () => void): void {
+    try {
+      callback();
+    } catch {
+      // A failing reporter must not stop the watchdog.
     }
   }
 
@@ -196,20 +208,26 @@ export class HelperServer {
     socket.once("close", () => this.sockets.delete(socket));
     let buffer = Buffer.alloc(0);
     let done = false;
+    let answering = false;
+    const idleMs = this.deps.idleMs ?? REQUEST_IDLE_MS;
     const reply = (response: HelperResponse) => {
       if (done) return;
       done = true;
       socket.end(`${JSON.stringify(response)}\n`);
+      // A client that never closes its side must not hold the connection forever.
+      socket.setTimeout(idleMs, () => socket.destroy());
     };
-    socket.setTimeout(this.deps.idleMs ?? REQUEST_IDLE_MS, () => socket.destroy());
+    socket.setTimeout(idleMs, () => socket.destroy());
     socket.on("error", () => socket.destroy());
     socket.on("data", (chunk: Buffer) => {
-      if (done) return;
+      // One request per connection: data after the request line is ignored.
+      if (done || answering) return;
       buffer = Buffer.concat([buffer, chunk]);
       const newline = buffer.indexOf(0x0a);
       const lineLength = newline === -1 ? buffer.length : newline;
       if (lineLength > MAX_REQUEST_BYTES) return reply({ ok: false, error: "bad request" });
       if (newline === -1) return;
+      answering = true;
       // The request is complete: the idle timer must not cut a slow resolver short.
       socket.setTimeout(0);
       void this.answerWithin(buffer.subarray(0, newline).toString("utf8")).then(reply);
@@ -240,8 +258,8 @@ export class HelperServer {
     try {
       return { ok: true, status: await this.deps.resolve(request.clusterKey) };
     } catch (error) {
-      // Resolver messages are written to be user-facing and free of secrets.
-      return { ok: false, error: error instanceof Error ? error.message : "credential error" };
+      // Resolver messages are written to be user-facing and free of secrets; their length is bounded too.
+      return { ok: false, error: error instanceof Error ? errorMessage(error) : "credential error" };
     }
   }
 }
