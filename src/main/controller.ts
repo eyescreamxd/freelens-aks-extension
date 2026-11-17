@@ -196,6 +196,8 @@ export class AksController {
 
   /** Rewrites the kubeconfig of every stored cluster, then removes files of clusters no longer stored. */
   async applyAll(): Promise<void> {
+    // A late step of a deactivated instance must not touch the store or files the next instance now owns.
+    if (this.disposed) return;
     await this.deps.catalog.apply(Object.values(this.deps.store.clusters));
     await this.cleanupOrphans();
   }
@@ -205,6 +207,7 @@ export class AksController {
    * could refresh or connect it: its entities, kubeconfigs and admin cache go, as after the last sign-out.
    */
   async forgetClusters(): Promise<void> {
+    if (this.disposed) return;
     const forgotten = Object.keys(this.deps.store.clusters);
     this.deps.store.setClusters({});
     try {

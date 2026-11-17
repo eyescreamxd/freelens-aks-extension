@@ -6,7 +6,7 @@ import { safeStorage, shell } from "electron";
 import { type AksStatus, IPC } from "../common/ipc";
 import { clampConcurrency, resolveClientId } from "../common/model";
 import { AksStore } from "../common/store";
-import { deactivateServices, guardActivation, type StoppableServices } from "./activation";
+import { deactivateServices, guardActivation, type StoppableServices, startCatalog } from "./activation";
 import { ArmClient } from "./arm-client";
 import { ARM_SCOPE, AuthService } from "./auth";
 import { CredentialBroker } from "./broker";
@@ -298,19 +298,7 @@ export default class AksMain extends Main.LensExtension {
         this.addCatalogSource(CATALOG_SOURCE, catalog.entities);
         this.catalogAdded = true;
 
-        try {
-          const accounts = await auth.accounts();
-          controller.seedAccounts(accounts);
-          if (accounts.length === 0) {
-            await controller.forgetClusters();
-          } else {
-            await controller.applyAll();
-            // Not awaited: activation does not wait for ARM. Failures land in the status.
-            void controller.refresh().catch(() => undefined);
-          }
-        } catch (error) {
-          controller.update({ error: errorMessage(error) });
-        }
+        await startCatalog({ alive, accounts: () => auth.accounts(), controller });
       },
     );
   }

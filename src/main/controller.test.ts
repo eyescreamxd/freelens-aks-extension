@@ -460,6 +460,19 @@ describe("AksController.dispose", () => {
     expect(discovery.refresh).not.toHaveBeenCalled();
   });
 
+  it("leaves store, catalog and files alone in applyAll and forgetClusters after dispose", async () => {
+    const { controller, store, catalog, writer, files, onClustersRemoved } = setup();
+    store.clusters = { k1: cluster("k1") };
+    files.push({ tenantId: "t1", clusterKey: "orphan" });
+    controller.dispose();
+    await controller.applyAll();
+    await controller.forgetClusters();
+    expect(store.clusters).toEqual({ k1: cluster("k1") });
+    expect(catalog.apply).not.toHaveBeenCalled();
+    expect(writer.remove).not.toHaveBeenCalled();
+    expect(onClustersRemoved).not.toHaveBeenCalled();
+  });
+
   it("drops the results of a run that finishes after dispose", async () => {
     const gate = deferred<DiscoveryResult>();
     const { controller, store, catalog } = setup([gate.promise]);

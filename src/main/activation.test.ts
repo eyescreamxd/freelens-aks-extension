@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { type AksStatus, IPC } from "../common/ipc";
-import { deactivateServices, guardActivation, settleWithin } from "./activation";
+import { deactivateServices, guardActivation, settleWithin, startCatalog } from "./activation";
 import { createUnavailableHandlers } from "./handlers";
 
 function harness() {
@@ -189,5 +189,56 @@ describe("deactivateServices", () => {
     await pending;
     expect(take).toHaveBeenCalledTimes(1);
     expect(calls[0]).toBe("dispose");
+  });
+});
+
+describe("startCatalog", () => {
+  function controller(calls: string[]) {
+    return {
+      seedAccounts: vi.fn(() => void calls.push("seed")),
+      forgetClusters: vi.fn(async () => void calls.push("forget")),
+      applyAll: vi.fn(async () => void calls.push("apply")),
+      refresh: vi.fn(async () => void calls.push("refresh")),
+      update: vi.fn(),
+    };
+  }
+  const someone = { accountId: "a", username: "a@example.com", homeTenantId: "h" };
+
+  it("does nothing when deactivated while the accounts were read", async () => {
+    const calls: string[] = [];
+    let active = true;
+    await startCatalog({
+      alive: () => active,
+      accounts: async () => {
+        active = false;
+        return [];
+      },
+      controller: controller(calls),
+    });
+    expect(calls).toEqual([]);
+  });
+
+  it("forgets the stored clusters when no account is signed in", async () => {
+    const calls: string[] = [];
+    await startCatalog({ alive: () => true, accounts: async () => [], controller: controller(calls) });
+    expect(calls).toEqual(["seed", "forget"]);
+  });
+
+  it("applies the stored clusters and then refreshes when accounts exist", async () => {
+    const calls: string[] = [];
+    await startCatalog({ alive: () => true, accounts: async () => [someone], controller: controller(calls) });
+    expect(calls).toEqual(["seed", "apply", "refresh"]);
+  });
+
+  it("puts a failure into the status", async () => {
+    const c = controller([]);
+    await startCatalog({
+      alive: () => true,
+      accounts: async () => {
+        throw new Error("keychain denied");
+      },
+      controller: c,
+    });
+    expect(c.update).toHaveBeenCalledWith({ error: "keychain denied" });
   });
 });

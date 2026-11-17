@@ -2,6 +2,7 @@ import { errorMessage } from "./controller";
 import { type AksHandlers, bindHandlers, createUnavailableHandlers, type Handle } from "./handlers";
 
 import type { AksStatus } from "../common/ipc";
+import type { AccountInfo } from "./auth";
 import type { CredentialBroker } from "./broker";
 import type { AksCatalog } from "./catalog";
 import type { AksController } from "./controller";
@@ -120,4 +121,33 @@ export async function deactivateServices(deps: DeactivateDeps): Promise<void> {
       )) && inTime;
   }
   if (!inTime) deps.log("[AKS-CONNECTOR]: background work did not finish before deactivation");
+}
+
+export interface StartCatalogDeps {
+  /** False once this activation was deactivated. */
+  alive: () => boolean;
+  accounts: () => Promise<AccountInfo[]>;
+  controller: Pick<AksController, "seedAccounts" | "forgetClusters" | "applyAll" | "refresh" | "update">;
+}
+
+/**
+ * The last step of activation: shows the signed-in accounts and the stored clusters, then starts a refresh without
+ * waiting for it. Reading the accounts may wait for a keychain prompt; a deactivation meanwhile ends it there.
+ */
+export async function startCatalog(deps: StartCatalogDeps): Promise<void> {
+  const { controller } = deps;
+  try {
+    const accounts = await deps.accounts();
+    if (!deps.alive()) return;
+    controller.seedAccounts(accounts);
+    if (accounts.length === 0) {
+      await controller.forgetClusters();
+      return;
+    }
+    await controller.applyAll();
+    // Not awaited: activation does not wait for ARM. Failures land in the status.
+    void controller.refresh().catch(() => undefined);
+  } catch (error) {
+    controller.update({ error: errorMessage(error) });
+  }
 }
