@@ -68,3 +68,9 @@ export function authLabel(c: AksCluster, o?: ClusterOverrides): "entra" | "entra
   if (mode === "admin") return "admin";
   return c.azureRbac ? "entra-azure-rbac" : "entra";
 }
+
+/** Per-cluster connection info cached from listClusterUserCredential. */
+export interface ClusterInfo {
+  endpoints: Partial<Record<ServerKind, { server: string; certificateAuthorityData: string }>>;
+  error?: string;
+}
