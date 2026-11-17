@@ -337,4 +337,38 @@ describe("AuthService", () => {
     await expect(t.auth.addAccount()).rejects.toThrow("Secure storage is unavailable");
     expect(t.interactive).not.toHaveBeenCalled();
   });
+
+  it("signInTenant asks for a new sign-in when the account is not in the cache", async () => {
+    const t = setup();
+    const err = await t.auth.signInTenant("acc9", "t7").catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(NeedsSignInError);
+    expect(err).toMatchObject({ accountId: "acc9", tenantId: "t7" });
+    expect(t.interactive).not.toHaveBeenCalled();
+  });
+
+  it("without secure storage lists no accounts, refuses tokens and tenant sign-in", async () => {
+    const t = setup({ available: false });
+    expect(await t.auth.accounts()).toEqual([]);
+    await expect(t.auth.getToken(AKS_SCOPE, "acc1")).rejects.toBeInstanceOf(NeedsSignInError);
+    await expect(t.auth.signInTenant("acc1", "t7")).rejects.toThrow("Secure storage is unavailable");
+    expect(t.interactive).not.toHaveBeenCalled();
+    expect(t.silent).not.toHaveBeenCalled();
+  });
+
+  it("lists an account with several tenant profiles once", async () => {
+    const t = setup();
+    const home = msalAccount("acc1");
+    await t.secrets.writeMsalCache(JSON.stringify([home, { ...home, tenantId: "t2" }, msalAccount("acc2")]));
+    expect((await t.auth.accounts()).map((a) => a.accountId)).toEqual(["acc1", "acc2"]);
+  });
+
+  it("leaves no stored key behind after the last sign-out", async () => {
+    const t = setup({ order: ["acc1"] });
+    await t.secrets.writeMsalCache(JSON.stringify([msalAccount("acc1")]));
+    await t.auth.getToken(AKS_SCOPE, "acc1");
+    await t.secrets.loadNonce();
+    expect(await t.auth.signOut("acc1")).toEqual({ last: true });
+    await t.secrets.drain();
+    expect([...t.data.keys()]).toEqual([]);
+  });
 });
