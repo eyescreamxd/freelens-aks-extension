@@ -75,7 +75,8 @@ export class DiscoveryService {
       const info = this.deps.getInfo(c.key);
       return info === undefined || (Object.keys(info.endpoints).length === 0 && info.error === undefined);
     });
-    await mapLimited(pending, this.deps.concurrency, (c) => this.fetchConfig(c));
+    // One cluster's failure leaves only that cluster uncached (retried next refresh), not the whole refresh failed.
+    await mapLimited(pending, this.deps.concurrency, (c) => this.fetchConfig(c).catch(() => undefined));
 
     return { clusters, accounts: perAccount.map((p) => p.account), incomplete };
   }

@@ -245,6 +245,52 @@ describe("DiscoveryService", () => {
     expect(arm.listUserCredential).toHaveBeenCalledTimes(2);
   });
 
+  it("caches no access for an entra cluster denied the user credential, without trying admin", async () => {
+    const arm = one({}, { user: async () => Promise.reject(new ArmError("unauthorized", 401)) });
+    const { svc, info } = setup({ a: arm });
+    await svc.refresh();
+    expect(arm.listAdminCredential).not.toHaveBeenCalled();
+    expect(Object.values(info)[0]).toEqual({ endpoints: {}, error: "no access to cluster config" });
+  });
+
+  it("does not ask again for a cluster whose cached config is an error", async () => {
+    const arm = one({ aadProfile: undefined }, { user: forbidden, admin: forbidden });
+    const { svc } = setup({ a: arm });
+    await svc.refresh();
+    await svc.refresh();
+    expect(arm.listUserCredential).toHaveBeenCalledTimes(1);
+    expect(arm.listAdminCredential).toHaveBeenCalledTimes(1);
+  });
+
+  it("marks the tenant needs-sign-in when listing a subscription's clusters asks for it", async () => {
+    const arm = fakeArm({
+      tenants: [T1],
+      subs: { t1: [sub("t1", "s1")] },
+      clusters: { s1: new NeedsSignInError({ tenantId: "t1" }) },
+    });
+    const r = await setup({ a: arm }).svc.refresh();
+    expect(r.accounts[0].tenants[0]).toMatchObject({ tenantId: "t1", state: "needs-sign-in" });
+    expect(r.accounts[0].tenants[0].error).toBeUndefined();
+  });
+
+  it("finishes the refresh when storing one cluster's config throws", async () => {
+    const arm = fakeArm(
+      {
+        tenants: [T1],
+        subs: { t1: [sub("t1", "s1")] },
+        clusters: { s1: [mc("s1", "rg", "a"), mc("s1", "rg", "b")] },
+      },
+      { user: forbidden },
+    );
+    const { svc, info, setInfo } = setup({ a: arm });
+    setInfo.mockImplementationOnce(() => {
+      throw new Error("store is read-only");
+    });
+    const r = await svc.refresh();
+    expect(r.clusters.map((c) => c.name)).toEqual(["a", "b"]);
+    expect(Object.keys(info)).toHaveLength(1);
+  });
+
   it("drops clusters with a malformed resource ID and tenants with an unsafe ID", async () => {
     const bad = { ...mc("s1", "rg", "evil"), id: "@evil.example/subscriptions/s1/x" };
     const arm = fakeArm({
