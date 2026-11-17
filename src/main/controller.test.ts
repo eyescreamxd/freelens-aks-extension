@@ -310,6 +310,73 @@ describe("AksController vanished clusters", () => {
   });
 });
 
+describe("AksController incomplete listings", () => {
+  const withAccounts = (key: string, accountIds: string[], tenantId = "t1"): AksCluster => ({
+    ...cluster(key, tenantId),
+    accountIds,
+  });
+
+  it("keeps the clusters of a tenant whose listing failed, and their admin cache", async () => {
+    const { controller, store, onClustersRemoved, catalog } = setup([
+      { clusters: [cluster("k1", "t1"), cluster("k2", "t2")], accounts: [account("a")] },
+      { clusters: [cluster("k1", "t1")], accounts: [account("a")], incomplete: [{ accountId: "a", tenantId: "t2" }] },
+    ]);
+    await controller.refresh();
+    await controller.refresh();
+    expect(Object.keys(store.clusters).sort()).toEqual(["k1", "k2"]);
+    expect(onClustersRemoved).not.toHaveBeenCalled();
+    expect(catalog.apply).toHaveBeenLastCalledWith(expect.arrayContaining([expect.objectContaining({ key: "k2" })]));
+  });
+
+  it("keeps every cluster of an account whose tenant listing failed", async () => {
+    const { controller, store, onClustersRemoved } = setup([
+      { clusters: [cluster("k1", "t1"), cluster("k2", "t2")], accounts: [account("a")] },
+      { clusters: [], accounts: [account("a")], incomplete: [{ accountId: "a" }] },
+    ]);
+    await controller.refresh();
+    await controller.refresh();
+    expect(Object.keys(store.clusters).sort()).toEqual(["k1", "k2"]);
+    expect(onClustersRemoved).not.toHaveBeenCalled();
+  });
+
+  it("keeps a failed account on a cluster that another account still lists", async () => {
+    const { controller, store } = setup([
+      { clusters: [withAccounts("k1", ["a", "b"])], accounts: [account("a"), account("b")] },
+      {
+        clusters: [withAccounts("k1", ["b"])],
+        accounts: [account("a"), account("b")],
+        incomplete: [{ accountId: "a" }],
+      },
+    ]);
+    await controller.refresh();
+    await controller.refresh();
+    expect(store.clusters.k1.accountIds).toEqual(["a", "b"]);
+  });
+
+  it("still drops a cluster of a failed scope that only accounts which did list it saw", async () => {
+    const { controller, store, removedClusters } = setup([
+      { clusters: [withAccounts("k1", ["b"], "t2")], accounts: [account("a"), account("b")] },
+      { clusters: [], accounts: [account("a"), account("b")], incomplete: [{ accountId: "a", tenantId: "t2" }] },
+    ]);
+    await controller.refresh();
+    await controller.refresh();
+    expect(store.clusters).toEqual({});
+    expect(removedClusters).toEqual([["k1"]]);
+  });
+
+  it("keeps only the failed subscription of a tenant", async () => {
+    const other = { ...cluster("k2"), subscriptionId: "s2" };
+    const { controller, store, removedClusters } = setup([
+      { clusters: [cluster("k1"), other], accounts: [account("a")] },
+      { clusters: [], accounts: [account("a")], incomplete: [{ accountId: "a", tenantId: "t1", subscriptionId: "s" }] },
+    ]);
+    await controller.refresh();
+    await controller.refresh();
+    expect(Object.keys(store.clusters)).toEqual(["k1"]);
+    expect(removedClusters).toEqual([["k2"]]);
+  });
+});
+
 describe("AksController.dispose", () => {
   it("starts no refresh after dispose", async () => {
     const { controller, discovery } = setup([{ clusters: [cluster("k1")], accounts: [] }]);

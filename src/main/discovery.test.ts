@@ -88,6 +88,28 @@ const forbidden = async (): Promise<string> => {
   throw new ArmError("forbidden", 403);
 };
 
+describe("DiscoveryService incomplete scopes", () => {
+  it("reports the account, tenant and subscription listings that failed, but not a denied subscription", async () => {
+    const a = fakeArm({ tenants: [], tenantsError: new ArmError("unavailable", 503) });
+    const b = fakeArm({
+      tenants: [T1, T2],
+      subs: { t1: [sub("t1", "s1"), sub("t1", "s2"), sub("t1", "s3")], t2: new NeedsSignInError({ tenantId: "t2" }) },
+      clusters: { s1: [mc("s1", "rg", "x")], s2: new ArmError("busy", 503), s3: new ArmError("forbidden", 403) },
+    });
+    const r = await setup({ a, b }).svc.refresh();
+    expect(r.incomplete).toEqual([
+      { accountId: "a" },
+      { accountId: "b", tenantId: "t1", subscriptionId: "s2" },
+      { accountId: "b", tenantId: "t2" },
+    ]);
+  });
+
+  it("reports nothing when every listing succeeded", async () => {
+    const a = fakeArm({ tenants: [T1], subs: { t1: [sub("t1", "s1")] }, clusters: { s1: [mc("s1", "rg", "x")] } });
+    expect((await setup({ a }).svc.refresh()).incomplete).toEqual([]);
+  });
+});
+
 describe("DiscoveryService", () => {
   it("marks a tenant needs-sign-in when listSubscriptions asks for it and keeps other tenants", async () => {
     const arm = fakeArm({

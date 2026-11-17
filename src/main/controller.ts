@@ -2,7 +2,7 @@ import type { AksStatus } from "../common/ipc";
 import type { AksCluster, DiscoveryAccount } from "../common/model";
 import type { AccountInfo } from "./auth";
 import type { AksCatalog } from "./catalog";
-import type { DiscoveryService } from "./discovery";
+import type { DiscoveryService, ListingGap } from "./discovery";
 import type { KubeconfigWriter } from "./kubeconfig";
 
 const MAX_MESSAGE = 300;
@@ -11,6 +11,41 @@ const MAX_MESSAGE = 300;
 export function errorMessage(error: unknown): string {
   if (!(error instanceof Error) || error.message === "") return "Unexpected error";
   return error.message.length > MAX_MESSAGE ? `${error.message.slice(0, MAX_MESSAGE - 1)}…` : error.message;
+}
+
+function covers(gap: ListingGap, accountId: string, c: AksCluster): boolean {
+  return (
+    gap.accountId === accountId &&
+    (gap.tenantId === undefined || gap.tenantId === c.tenantId) &&
+    (gap.subscriptionId === undefined || gap.subscriptionId === c.subscriptionId)
+  );
+}
+
+/**
+ * Merges a refresh into the stored clusters: an account whose listing of a cluster's scope failed keeps the cluster as
+ * before, since its absence there proves nothing. Only accounts that listed the scope and did not see it lose it.
+ */
+export function mergeIncomplete(
+  previous: Record<string, AksCluster>,
+  listed: AksCluster[],
+  gaps: ListingGap[],
+): Record<string, AksCluster> {
+  const next: Record<string, AksCluster> = Object.fromEntries(listed.map((c) => [c.key, c]));
+  if (gaps.length === 0) return next;
+  for (const [key, before] of Object.entries(previous)) {
+    const unknown = before.accountIds.filter((id) => gaps.some((g) => covers(g, id, before)));
+    if (unknown.length === 0) continue;
+    const now = Object.hasOwn(next, key) ? next[key] : undefined;
+    if (now === undefined) {
+      next[key] = { ...before, accountIds: unknown };
+      continue;
+    }
+    // Keep the stored sign-in order: the accounts that listed it now, plus the ones whose listing failed.
+    const accountIds = before.accountIds.filter((id) => now.accountIds.includes(id) || unknown.includes(id));
+    for (const id of now.accountIds) if (!accountIds.includes(id)) accountIds.push(id);
+    next[key] = { ...now, accountIds };
+  }
+  return next;
 }
 
 export interface ControllerDeps {
@@ -195,7 +230,7 @@ export class AksController {
         return;
       }
       const lastRefresh = (this.deps.now?.() ?? new Date()).toISOString();
-      const next = Object.fromEntries(result.clusters.map((c) => [c.key, c]));
+      const next = mergeIncomplete(this.deps.store.clusters, result.clusters, result.incomplete ?? []);
       const vanished = Object.keys(this.deps.store.clusters).filter((key) => !Object.hasOwn(next, key));
       this.deps.store.setClusters(next);
       this.deps.store.setLastRefresh(lastRefresh);

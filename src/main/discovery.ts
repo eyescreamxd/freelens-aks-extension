@@ -14,10 +14,19 @@ import { isSafeSegment, parseAksKubeconfig } from "./kubeconfig";
 
 export type { DiscoveryAccount, TenantStatus } from "../common/model";
 
+/** A listing that failed: an account's tenants, a tenant's subscriptions, or a subscription's clusters. */
+export interface ListingGap {
+  accountId: string;
+  tenantId?: string;
+  subscriptionId?: string;
+}
+
 export interface DiscoveryResult {
   /** Merged by key; accountIds are the union in sign-in order. */
   clusters: AksCluster[];
   accounts: DiscoveryAccount[];
+  /** Scopes whose clusters are unknown this time, so a missing cluster there has not vanished. */
+  incomplete?: ListingGap[];
 }
 
 export interface DiscoveryDeps {
@@ -50,6 +59,7 @@ export class DiscoveryService {
   async refresh(): Promise<DiscoveryResult> {
     const accounts = await this.deps.accounts();
     const perAccount = await Promise.all(accounts.map((a) => this.listAccount(a)));
+    const incomplete = perAccount.flatMap((p) => p.gaps);
 
     const merged = new Map<string, AksCluster>();
     for (const { clusters } of perAccount) {
@@ -67,7 +77,7 @@ export class DiscoveryService {
     });
     await mapLimited(pending, this.deps.concurrency, (c) => this.fetchConfig(c));
 
-    return { clusters, accounts: perAccount.map((p) => p.account) };
+    return { clusters, accounts: perAccount.map((p) => p.account), incomplete };
   }
 
   /** Forces a fresh listClusterUserCredential, ignoring cached endpoints and errors. */
@@ -75,9 +85,12 @@ export class DiscoveryService {
     return this.fetchConfig(c);
   }
 
-  private async listAccount(acc: AccountInfo): Promise<{ account: DiscoveryAccount; clusters: AksCluster[] }> {
+  private async listAccount(
+    acc: AccountInfo,
+  ): Promise<{ account: DiscoveryAccount; clusters: AksCluster[]; gaps: ListingGap[] }> {
     const account: DiscoveryAccount = { accountId: acc.accountId, username: acc.username, state: "ok", tenants: [] };
     const clusters: AksCluster[] = [];
+    const gaps: ListingGap[] = [];
     const arm = this.deps.armFor(acc.accountId);
     let tenants;
     try {
@@ -85,7 +98,8 @@ export class DiscoveryService {
     } catch (e) {
       account.state = e instanceof NeedsSignInError ? "needs-sign-in" : "error";
       if (account.state === "error") account.error = "Could not list tenants";
-      return { account, clusters };
+      gaps.push({ accountId: acc.accountId });
+      return { account, clusters, gaps };
     }
     for (const t of tenants) {
       // ARM content is data: a tenant ID that is not a plain segment would reach URLs and file paths.
@@ -98,6 +112,7 @@ export class DiscoveryService {
       } catch (e) {
         status.state = e instanceof NeedsSignInError ? "needs-sign-in" : "error";
         if (status.state === "error") status.error = "Could not list subscriptions";
+        gaps.push({ accountId: acc.accountId, tenantId: t.tenantId });
         continue;
       }
       for (const s of subs) {
@@ -110,10 +125,13 @@ export class DiscoveryService {
         } catch (e) {
           if (e instanceof NeedsSignInError) status.state = "needs-sign-in";
           else status.error = SOME_SUBSCRIPTIONS_FAILED;
+          // Denied means the account no longer sees the subscription; anything else leaves its clusters unknown.
+          if (!isDenied(e))
+            gaps.push({ accountId: acc.accountId, tenantId: t.tenantId, subscriptionId: s.subscriptionId });
         }
       }
     }
-    return { account, clusters };
+    return { account, clusters, gaps };
   }
 
   /** Fetches server and CA once. Only the endpoint of the response is kept; secrets are dropped. */
