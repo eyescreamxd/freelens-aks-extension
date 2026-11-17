@@ -117,7 +117,7 @@ renderer (UI)  ──Renderer.Ipc/Main.Ipc──►  main (плагин)
                                            ├─ CatalogSource    observable KubernetesCluster[]
                                            ├─ CredentialBroker токен Entra / admin-креды, кэш admin
                                            └─ HelperServer     named pipe / unix socket
-freelens-k8s-proxy ──exec──► helper.js ──IPC──► HelperServer
+freelens-k8s-proxy ──exec──► helper.mjs ──IPC──► HelperServer
 ```
 
 ### 6.2 Вход (AuthService)
@@ -201,7 +201,7 @@ freelens-k8s-proxy ──exec──► helper.js ──IPC──► HelperServer
   exec:
     apiVersion: client.authentication.k8s.io/v1
     command: <process.execPath Freelens>
-    args: [<данные плагина>/bin/helper.js, --cluster, <clusterKey>]
+    args: [<данные плагина>/bin/helper.mjs, --cluster, <clusterKey>]
     env:
       - { name: ELECTRON_RUN_AS_NODE, value: "1" }
       - { name: NODE_OPTIONS, value: "" }   # прокси передаёт весь env Freelens
@@ -212,7 +212,7 @@ freelens-k8s-proxy ──exec──► helper.js ──IPC──► HelperServer
   ```
 
 - Имена cluster, context и user и `current-context` равны `clusterKey`.
-- `helper.js` при активации копируется в стабильный `<данные плагина>/bin/helper.js`
+- `helper.mjs` при активации копируется в стабильный `<данные плагина>/bin/helper.mjs`
   (только если байты изменились): каталог установки tarball содержит версию и удаляется
   при обновлении плагина, а подключённые кластеры должны пережить обновление.
 - Файлы перезаписываются при каждой активации плагина (путь к Freelens и плагину,
@@ -259,7 +259,7 @@ freelens-k8s-proxy ──exec──► helper.js ──IPC──► HelperServer
 
 ### 6.5 Помощник и брокер кредов
 
-- `helper.js` — отдельная точка входа бандла, без зависимостей от Freelens. Читает
+- `helper.mjs` — отдельная точка входа бандла, без зависимостей от Freelens. Читает
   аргументы и env, подключается к endpoint, отправляет `{nonce, clusterKey}`,
   печатает в stdout `ExecCredential` (`client.authentication.k8s.io/v1`), код 0.
   При ошибке — понятное сообщение в stderr и ненулевой код; таймаут ответа ~60 с.
@@ -347,6 +347,6 @@ freelens-k8s-proxy ──exec──► helper.js ──IPC──► HelperServer
 
 - Структура модулей внутри `src/main`, `src/renderer`, `src/common`; формат IPC-сообщений.
 - Схема разбиения кэша MSAL по ключам `Credentials`.
-- Точный путь каталога данных плагина и способ получить путь к `helper.js` в установленном плагине.
+- Точный путь каталога данных плагина и способ получить путь к `helper.mjs` в установленном плагине.
 - Параллелизм и таймауты ARM-запросов; вид UI в пределах п. 6.6.
 - Как открыть браузер для входа: API Freelens для внешних ссылок или `shell.openExternal`.

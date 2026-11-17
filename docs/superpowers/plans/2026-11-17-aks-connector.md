@@ -6,7 +6,7 @@
 
 **Architecture:**
 - Main-часть плагина владеет всей работой. Она входит в Entra через MSAL и строит список кластеров через ARM. Она пишет kubeconfig без секретов и наполняет каталог через `addCatalogSource`. Она выдаёт креды по named pipe или unix socket.
-- `dist/helper.js` — отдельный бандл. Freelens-прокси запускает его как exec credential plugin: `process.execPath` с `ELECTRON_RUN_AS_NODE=1`.
+- `dist/helper.mjs` — отдельный бандл. Freelens-прокси запускает его как exec credential plugin: `process.execPath` с `ELECTRON_RUN_AS_NODE=1`.
 - Renderer показывает вкладку в Preferences, пункты меню кластера и вкладку «Azure» в настройках кластера.
 - Логика вынесена в чистые модули с внедряемыми зависимостями: `fetch`, `ExtensionCredentials`, MSAL, файловая система. Тонкий слой связки с хостом проверяется вручную.
 
@@ -20,7 +20,7 @@
 ## Global Constraints
 
 - Хост: Freelens `^2.0.0` (`engines.freelens`), Node `>= 24`. Main-entry — ESM, иначе hot reload не работает.
-- Нативные модули (`.node`) запрещены. Код поставляется только в бандлах `dist/main.js`, `dist/renderer.js` и `dist/helper.js`.
+- Нативные модули (`.node`) запрещены. Код поставляется только в бандлах `dist/main.js`, `dist/renderer.js` и `dist/helper.mjs`.
 - В renderer нет Node и Electron. Шаблонный плагин `no-node-in-renderer` должен падать на импорте Node или Electron.
 - Секреты хранятся только в `Common.Credentials.forExtension(this)`. Ключ — 1–128 символов `[A-Za-z0-9._-]` и не содержит имён, тенантов и хостов. Значение не длиннее 64 KiB в UTF-8. Если `isAvailable()` возвращает `false`, вход не предлагается и токены не кэшируются в памяти.
 - Ни токены, ни refresh token, ни `client-key-data`, ни `client-certificate-data` admin-учётки, ни `token` admin-учётки не попадают на диск и в логи. Nonce в логи тоже не попадает.
@@ -31,7 +31,7 @@
 - `metadata.source` сущностей — `"azure-aks"`. Метки каталога: `azure-account` (UPN учётки подключения), `azure-tenant`, `azure-subscription`, `azure-resource-group`, `azure-region`, `aks-auth` (`entra` | `entra-azure-rbac` | `admin` | `unavailable`), `aks-private` (`true` | `false`), `aks-power-state`.
 - Kubeconfig лежит в `<getExtensionFileFolder()>/kubeconfigs/<tenantId>/<clusterKey>.yaml`, где `clusterKey` = `sha256(resourceId.toLowerCase())` в hex. Права: файл `0600`, каталоги `0700` (на POSIX). Запись атомарная: temp-файл, затем rename. Файл перезаписывается только при изменении содержимого.
 - Exec в kubeconfig: `apiVersion: client.authentication.k8s.io/v1`, `interactiveMode: Never`, `provideClusterInfo: false`. В env передаются `ELECTRON_RUN_AS_NODE=1`, `NODE_OPTIONS=""`, `FREELENS_AKS_ENDPOINT` и `FREELENS_AKS_NONCE`. Имена cluster, context и user равны `clusterKey`, `current-context` тоже равен `clusterKey`.
-- Путь к помощнику в kubeconfig — `<getExtensionFileFolder()>/bin/helper.js`, стабильная копия `dist/helper.js`. Каталог установки tarball содержит версию и удаляется при обновлении плагина, поэтому ссылаться на него нельзя.
+- Путь к помощнику в kubeconfig — `<getExtensionFileFolder()>/bin/helper.mjs`, стабильная копия `dist/helper.mjs`. Каталог установки tarball содержит версию и удаляется при обновлении плагина, поэтому ссылаться на него нельзя.
 - Endpoint строится из `endpointId` (16 hex), который хранится в `AksStore` и одинаков для обеих платформ.
   - Windows: `\\.\pipe\freelens-aks-<endpointId>`.
   - POSIX: `<base>/flaks-<endpointId>/s.sock`. `<base>` — `$XDG_RUNTIME_DIR` на Linux, если переменная задана, иначе `os.tmpdir()`.
@@ -102,15 +102,15 @@ src/renderer/context-menu.ts     пункты меню для source azure-aks
 **Files:**
 - Create: дерево шаблона `freelensapp/freelens-example-extension@main` в корне репозитория. Без `.git`. Без примеров CRD: `examples/`, `integration/fixtures/v1alpha*`, `src/renderer/{api,details,menus,pages,icons}`, `src/common/store/*`.
 - Modify: `package.json` — поля `name: "freelens-aks-extension"`, `description`, `repository`, `author`, `version: "0.1.0-0"`. Убрать `publishConfig`. В `build` добавить `vite build --mode helper`, в `dev` — `dev:helper`. Добавить зависимости `@azure/msal-node` и `yaml` (точные версии, как в шаблоне).
-- Modify: `vite.config.mjs` — добавить `entryPoints.helper`: `entry: "src/helper/index.ts"`, `platform: "node"`, `external` как у main, без `hostModules` и react. Выход — `dist/helper.js`.
+- Modify: `vite.config.mjs` — добавить `entryPoints.helper`: `entry: "src/helper/index.ts"`, `platform: "node"`, `external` как у main, без `hostModules` и react. Выход — `dist/helper.mjs`.
 - Create: `src/main/index.ts`, `src/renderer/index.tsx`, `src/helper/index.ts` с пустыми классами или функциями.
 - Modify: `README.md`, `AGENTS.md` — короткое описание плагина и команды из шаблона.
 
 **Interfaces:**
-- Produces: `pnpm build` собирает `dist/main.js`, `dist/renderer.js` и `dist/helper.js`. Тестовая заглушка хоста `test/freelens-extensions.ts` остаётся.
+- Produces: `pnpm build` собирает `dist/main.js`, `dist/renderer.js` и `dist/helper.mjs`. Тестовая заглушка хоста `test/freelens-extensions.ts` остаётся.
 
 - [ ] **Step 1:** Пройти навык `plugins/freelens/skills/create-extension` из репозитория Freelens (`C:\Users\Alex\Desktop\freelens\plugins\freelens\skills\create-extension\SKILL.md`). Каждый файл шаблона отнести к группе keep, adapt, remove или rewrite.
-- [ ] **Step 2:** Добавить режим `helper` в `vite.config.mjs`. Проверка: `pnpm install && pnpm build`. Ожидается, что в `dist/` есть `main.js`, `renderer.js` и `helper.js`.
+- [ ] **Step 2:** Добавить режим `helper` в `vite.config.mjs`. Проверка: `pnpm install && pnpm build`. Ожидается, что в `dist/` есть `main.js`, `renderer.js` и `helper.mjs`.
 - [ ] **Step 3:** Запустить `pnpm type:check && pnpm test && pnpm biome:check && pnpm knip:check`. Всё должно быть зелёным. Удалённые примеры не должны оставлять мёртвых импортов.
 - [ ] **Step 3a:** В `.github/workflows/unit-tests.yaml` добавить матрицу `os: [macos-latest, windows-latest]` для `pnpm test`. Workflows шаблона, завязанные на Freelens-организацию (`claude*.yaml`, `release.yaml`, `npm-version.yaml`, `tag.yaml`), отнести к группе remove или adapt по навыку. Workflow `integration-tests.yaml` удалить вместе с примерами. Проверка: `pnpm dlx @action-validator/cli` или `actionlint`, если они доступны; иначе только `yamllint`.
 - [ ] **Step 4:** Установить плагин в Freelens из папки репозитория (Preferences → Extensions → путь к папке). Плагин должен активироваться без ошибок в логе main.
@@ -464,7 +464,7 @@ export async function runHelper(
   - Ответ `ok:false` — код 1, текст ошибки в stderr. Stdout пуст.
 - [ ] **Step 3:** Запустить `pnpm vitest run src/main/helper-server.test.ts src/helper/index.test.ts`, ожидается FAIL.
 - [ ] **Step 4:** Реализовать. Нижняя часть `src/helper/index.ts` вызывает `runHelper(process.argv.slice(2), process.env, realIo)` и `process.exit(code)`. Этот блок выполняется только при запуске файла как скрипта, а не при импорте в тесте: сравнить `import.meta.url` с `process.argv[1]`. Добавить флаг `--self-test`: печатает `ok`, код 0.
-- [ ] **Step 5:** Запустить снова, ожидается PASS. Затем `pnpm build && ELECTRON_RUN_AS_NODE=1 node dist/helper.js --self-test` должен напечатать `ok`.
+- [ ] **Step 5:** Запустить снова, ожидается PASS. Затем `pnpm build && ELECTRON_RUN_AS_NODE=1 node dist/helper.mjs --self-test` должен напечатать `ok`.
 - [ ] **Step 6:** Commit `feat(helper): exec credential helper and local server`.
 
 ---
@@ -708,13 +708,13 @@ export interface AksStatus {
 ```
 
 - `src/main/self-test.ts`: `export async function selfTestHelper(execPath: string, helperPath: string, spawn = child_process.spawn): Promise<boolean>`. Запускает `execPath helperPath --self-test` с env `{...process.env, ELECTRON_RUN_AS_NODE: "1", NODE_OPTIONS: ""}`, таймаут 10 с.
-- `src/main/self-test.ts`: `export async function installHelper(src: string, dest: string): Promise<boolean>` — копирует `dist/helper.js` в `<folder>/bin/helper.js` через temp и rename, только если байты отличаются; возвращает `true`, если файл изменился. Возвращает `true` только для stdout `ok` и кода 0.
+- `src/main/self-test.ts`: `export async function installHelper(src: string, dest: string): Promise<boolean>` — копирует `dist/helper.mjs` в `<folder>/bin/helper.mjs` через temp и rename, только если байты отличаются; возвращает `true`, если файл изменился. Возвращает `true` только для stdout `ok` и кода 0.
 
 - [ ] **Step 1: Написать падающий тест `self-test.test.ts`** с фейковым `spawn`: `ok` и код 0 дают `true`; код 9 даёт `false`; таймаут даёт `false`; env содержит `SystemRoot`/`PATH` из `process.env` и `NODE_OPTIONS: ""`. `installHelper` во временном каталоге: первая установка даёт `true`, повтор с теми же байтами даёт `false` и не меняет `mtimeMs`.
 - [ ] **Step 2:** Запустить `pnpm vitest run src/main/self-test.test.ts`, ожидается FAIL. Реализовать. Запустить снова, ожидается PASS.
 - [ ] **Step 3:** Реализовать `AksMain.onActivate` в таком порядке:
   1. `secrets = new SecretStore(Common.Credentials.forExtension(this))`. `folder = await this.getExtensionFileFolder()`. Загрузить `AksStore`. Если `secrets.isAvailable()` возвращает `false`, пропустить шаги 3–5, но зарегистрировать IPC (шаг 6) со статусом `storage: "unavailable"`.
-  2. `helperPath = <folder>/bin/helper.js`. Вызвать `installHelper(join(import.meta.dirname, "helper.js"), helperPath)`, затем `selfTestHelper(process.execPath, helperPath)`.
+  2. `helperPath = <folder>/bin/helper.mjs`. Вызвать `installHelper(join(import.meta.dirname, "helper.mjs"), helperPath)`, затем `selfTestHelper(process.execPath, helperPath)`.
   3. Endpoint: при отсутствии `store.endpointId` создать его (8 байт hex) и сохранить. На POSIX вызвать `prepareEndpointDir`; результат `"unsafe"` → новый `endpointId`. Затем `HelperServer.start()` с `getNonce` из `secrets.getOrCreateNonce()`; значение получить заранее и обновлять при `rotateNonce`. `EndpointInUseError` → новый `endpointId`, повторить один раз, затем переписать все kubeconfig (шаг 5) и отразить событие в статусе.
   4. `this.addCatalogSource("clusters", catalog.entities)`.
   5. Переписать kubeconfig всех известных кластеров (`catalog.apply(Object.values(store.clusters))`). Если `accounts()` не пуст, выполнить `refresh()` без интерактива. `armFor(accountId)` создаёт и кэширует `ArmClient` с `getToken: t => auth.getToken(ARM_SCOPE, accountId, t)`.
