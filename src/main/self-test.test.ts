@@ -1,9 +1,9 @@
 import { EventEmitter } from "node:events";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { installHelper, selfTestHelper } from "./self-test";
+import { installHelper, removeObsoleteHelpers, selfTestHelper } from "./self-test";
 import type { spawn as nodeSpawn } from "node:child_process";
 
 interface FakeChild extends EventEmitter {
@@ -123,5 +123,30 @@ describe("installHelper", () => {
     await writeFile(src, "v3");
     await expect(installHelper(src, dest)).resolves.toBe(true);
     expect(await readFile(dest, "utf8")).toBe("v3");
+  });
+});
+
+describe("removeObsoleteHelpers", () => {
+  let dir: string;
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), "aks-helper-"));
+  });
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it("removes the helper.js of older builds and leftover temp copies, keeping the current helper", async () => {
+    const bin = join(dir, "bin");
+    await mkdir(bin);
+    await writeFile(join(bin, "helper.mjs"), "current");
+    await writeFile(join(bin, "helper.js"), "old");
+    await writeFile(join(bin, "helper.mjs.tmp-0a1b2c3d4e5f"), "partial");
+    await writeFile(join(bin, "unrelated.txt"), "kept");
+    await removeObsoleteHelpers(bin, "helper.mjs");
+    expect((await readdir(bin)).sort()).toEqual(["helper.mjs", "unrelated.txt"]);
+  });
+
+  it("does nothing when the folder does not exist", async () => {
+    await expect(removeObsoleteHelpers(join(dir, "missing"), "helper.mjs")).resolves.toBeUndefined();
   });
 });

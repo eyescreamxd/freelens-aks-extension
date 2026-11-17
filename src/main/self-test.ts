@@ -1,7 +1,8 @@
 import child_process from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { renameWithRetry } from "./fs-util";
 
 const SELF_TEST_TIMEOUT_MS = 10_000;
 
@@ -61,10 +62,27 @@ export async function installHelper(src: string, dest: string): Promise<boolean>
   const tmp = `${dest}.tmp-${randomBytes(6).toString("hex")}`;
   try {
     await writeFile(tmp, data, { mode: 0o644 });
-    await rename(tmp, dest);
+    await renameWithRetry(tmp, dest);
   } catch (e) {
     await rm(tmp, { force: true });
     throw e;
   }
   return true;
+}
+
+/**
+ * Removes what earlier installs left in the helper folder: the `helper.js` of builds before the `.mjs` bundle, and
+ * temp copies of an install that was interrupted. Kubeconfigs are rewritten to point at `current` on activation.
+ */
+export async function removeObsoleteHelpers(binDir: string, current: string): Promise<void> {
+  let names: string[];
+  try {
+    names = await readdir(binDir);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw e;
+  }
+  for (const name of names) {
+    if (name === "helper.js" || name.startsWith(`${current}.tmp-`)) await rm(join(binDir, name), { force: true });
+  }
 }

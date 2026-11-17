@@ -20,7 +20,7 @@ import { HelperServer, prepareEndpointDir } from "./helper-server";
 import { createMsalNetworkClient, hostFetch } from "./http";
 import { KubeconfigWriter } from "./kubeconfig";
 import { SecretStore } from "./secret-store";
-import { installHelper, selfTestHelper } from "./self-test";
+import { installHelper, removeObsoleteHelpers, selfTestHelper } from "./self-test";
 
 import type { CredentialsLike } from "./secret-store";
 
@@ -59,6 +59,8 @@ function isConnected(key: string): boolean {
 async function prepareHelper(helperPath: string): Promise<AksStatus["helper"]> {
   try {
     await installHelper(path.join(import.meta.dirname, HELPER_FILE), helperPath);
+    // Best effort: a leftover file is harmless, so its removal must not fail the helper.
+    await removeObsoleteHelpers(path.dirname(helperPath), HELPER_FILE).catch(() => undefined);
     return (await selfTestHelper(process.execPath, helperPath)) ? "ok" : "failed";
   } catch (error) {
     Common.logger.warn(`[AKS-CONNECTOR]: installing the exec helper failed: ${errorMessage(error)}`);

@@ -1,7 +1,8 @@
 import { randomBytes } from "node:crypto";
-import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parse, stringify } from "yaml";
+import { renameWithRetry } from "./fs-util";
 
 export interface ClusterEndpoint {
   server: string;
@@ -120,7 +121,7 @@ export class KubeconfigWriter {
     const tmp = `${path}.tmp-${randomBytes(6).toString("hex")}`;
     try {
       await writeFile(tmp, data, { mode: 0o600 });
-      await rename(tmp, path);
+      await renameWithRetry(tmp, path);
     } catch (e) {
       await rm(tmp, { force: true });
       throw e;
