@@ -102,6 +102,22 @@ describe("buildExecKubeconfig", () => {
     expect(text).not.toContain("token:");
   });
 
+  it("round-trips paths and values that YAML would otherwise misread", () => {
+    const tricky = {
+      execPath: "C:\\Program Files\\Freelens: beta #2\\Freelens.exe",
+      helperPath: '/Users/Zoë O\'Neil/"data"/- bin/helper.mjs',
+      endpoint: "\\\\.\\pipe\\freelens-aks-0123456789abcdef",
+      nonce: "0".repeat(64),
+    };
+    const doc = parse(buildExecKubeconfig("k", { server: "https://h:443", certificateAuthorityData: "" }, tricky));
+    const exec = doc.users[0].user.exec;
+    expect(exec.command).toBe(tricky.execPath);
+    expect(exec.args[0]).toBe(tricky.helperPath);
+    expect(exec.env[2].value).toBe(tricky.endpoint);
+    expect(exec.env[3].value).toBe(tricky.nonce);
+    expect(exec.env[1].value).toBe("");
+  });
+
   it("omits certificate-authority-data when CA is empty", () => {
     const doc = parse(buildExecKubeconfig("k", { ...ep, certificateAuthorityData: "" }, target));
     expect("certificate-authority-data" in doc.clusters[0].cluster).toBe(false);
