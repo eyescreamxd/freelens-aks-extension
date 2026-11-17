@@ -11,8 +11,11 @@ const CERT = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
 const KEY = "-----BEGIN PRIVATE KEY-----\nBBBB\n-----END PRIVATE KEY-----\n";
 const CA = b64("-----BEGIN CERTIFICATE-----\nCCCC\n-----END CERTIFICATE-----\n");
 
-function fixture(opts: { token?: string; server?: string | null; withCerts?: boolean } = {}): string {
-  const cluster: Record<string, string> = { "certificate-authority-data": CA };
+function fixture(
+  opts: { token?: string; server?: string | null; withCerts?: boolean; ca?: string | null } = {},
+): string {
+  const cluster: Record<string, string> = {};
+  if (opts.ca !== null) cluster["certificate-authority-data"] = opts.ca ?? CA;
   if (opts.server !== null) cluster.server = opts.server ?? "https://demo-dns-0000.hcp.westeurope.azmk8s.io:443";
   const user: Record<string, string> = {};
   if (opts.withCerts !== false) {
@@ -59,6 +62,14 @@ describe("parseAksKubeconfig", () => {
     expect(message).not.toContain("tok-secret-xyz");
     expect(message).not.toContain(input);
     expect(message).not.toContain("BBBB");
+  });
+
+  it.each([
+    ["missing", null],
+    ["empty", ""],
+  ])("throws without leaking input when the CA is %s", (_name, ca) => {
+    const input = fixture({ ca, token: "tok-secret-xyz" });
+    expect(() => parseAksKubeconfig(input)).toThrow(/^Cluster credential has no certificate authority$/);
   });
 
   it("throws when there are no clusters", () => {

@@ -147,13 +147,43 @@ describe("AksCatalog", () => {
     expect(catalog.entities).toHaveLength(0);
   });
 
-  it("builds a kubeconfig from the ARM fqdn without CA when the cluster has no endpoint", async () => {
+  it("points a cluster with no stored CA at an unresolvable server, never at its ARM fqdn", async () => {
     const a = cluster("a");
     const { catalog, writer } = setup({ info: { [a.key]: { endpoints: {}, error: "no access to cluster config" } } });
     await catalog.apply([a]);
     const cfg = await readCfg(writer.pathFor("t1", a.key));
     expect(catalog.entities[0].metadata.labels["aks-auth"]).toBe("unavailable");
-    expect(cfg.clusters[0].cluster.server).toBe("https://a.hcp.example.io:443");
+    expect(cfg.clusters[0].cluster.server).toBe("https://cluster-unavailable.invalid:443");
+    expect(cfg.clusters[0].cluster["certificate-authority-data"]).toBeUndefined();
+  });
+
+  it("does not write a stored endpoint whose CA is empty", async () => {
+    const a = cluster("a");
+    const { catalog, writer } = setup({
+      info: { [a.key]: { endpoints: { public: { server: "https://a:443", certificateAuthorityData: "" } } } },
+    });
+    await catalog.apply([a]);
+    const cfg = await readCfg(writer.pathFor("t1", a.key));
+    expect(cfg.clusters[0].cluster.server).toBe("https://cluster-unavailable.invalid:443");
+  });
+
+  it.each([
+    "evil.example/x",
+    "user@evil.example",
+    "evil.example:8443",
+    "-bad.example.io",
+    "a..example.io",
+    `${"x".repeat(64)}.example.io`,
+    "localhost",
+  ])("does not derive a server from the invalid ARM fqdn %s", async (privateFqdn) => {
+    const a = cluster("a", { privateFqdn });
+    const { catalog, writer } = setup({
+      info: { [a.key]: { endpoints: { public: ep("https://a:443") } } },
+      overrides: { [a.key]: { server: "private" } },
+    });
+    await catalog.apply([a]);
+    const cfg = await readCfg(writer.pathFor("t1", a.key));
+    expect(cfg.clusters[0].cluster.server).toBe("https://cluster-unavailable.invalid:443");
     expect(cfg.clusters[0].cluster["certificate-authority-data"]).toBeUndefined();
   });
 

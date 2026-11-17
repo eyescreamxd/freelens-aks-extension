@@ -5,6 +5,7 @@ import {
   authLabel,
   type ClusterInfo,
   type ClusterOverrides,
+  isDnsHostname,
   selectAccount,
   selectServerKind,
 } from "../common/model";
@@ -20,6 +21,13 @@ export interface CatalogDeps {
 }
 
 const SOURCE = "azure-aks";
+
+/**
+ * The server of a cluster without a stored CA (no access to its configuration, or an fqdn that is not a host name).
+ * `.invalid` never resolves, so kubectl runs the helper, which says why, and connects nowhere: with no CA the
+ * system roots would accept any public host that the server named.
+ */
+const UNAVAILABLE_SERVER = "https://cluster-unavailable.invalid:443";
 
 export class AksCatalog {
   readonly entities: IObservableArray<Common.Catalog.KubernetesCluster> = observable.array([], { deep: false });
@@ -74,16 +82,23 @@ export class AksCatalog {
     }
   }
 
-  /** Server for the selected kind: cached endpoint, else derived from the ARM fqdn with the stored CA. */
+  /**
+   * Server for the selected kind: the cached endpoint, else derived from the ARM fqdn with the stored CA. Never a
+   * server without a CA: one with none goes to UNAVAILABLE_SERVER.
+   */
   private endpointFor(c: AksCluster): ClusterEndpoint | undefined {
     const info = this.deps.getInfo(c.key);
     const kind = selectServerKind(c, this.deps.getOverrides(c.key));
     const stored = info ? Object.values(info.endpoints) : [];
-    if (kind === undefined) return stored[0];
+    const withCa = (ep: ClusterEndpoint): ClusterEndpoint =>
+      ep.certificateAuthorityData === "" ? { server: UNAVAILABLE_SERVER, certificateAuthorityData: "" } : ep;
+    if (kind === undefined) return stored[0] === undefined ? undefined : withCa(stored[0]);
     const own = info?.endpoints[kind];
-    if (own) return own;
+    if (own) return withCa(own);
     const host = kind === "public" ? c.fqdn : c.privateFqdn;
-    return { server: `https://${host}:443`, certificateAuthorityData: stored[0]?.certificateAuthorityData ?? "" };
+    const ca = stored.find((ep) => ep.certificateAuthorityData !== "")?.certificateAuthorityData ?? "";
+    if (!isDnsHostname(host)) return { server: UNAVAILABLE_SERVER, certificateAuthorityData: "" };
+    return withCa({ server: `https://${host}:443`, certificateAuthorityData: ca });
   }
 
   private labelsFor(c: AksCluster): Record<string, string> {

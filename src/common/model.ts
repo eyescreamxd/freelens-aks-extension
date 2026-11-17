@@ -23,6 +23,15 @@ export function clampConcurrency(value: unknown): number {
   return Math.min(MAX_CONCURRENCY, Math.max(1, Math.trunc(value)));
 }
 
+const DNS_LABEL = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
+
+/** A DNS host name of at least two labels: letters, digits and inner hyphens, 63 per label, 253 in all. */
+export function isDnsHostname(value: unknown): value is string {
+  if (typeof value !== "string" || value.length > 253) return false;
+  const labels = value.split(".");
+  return labels.length >= 2 && labels.every((label) => DNS_LABEL.test(label));
+}
+
 export type AuthMode = "entra" | "admin";
 export type ServerKind = "public" | "private";
 

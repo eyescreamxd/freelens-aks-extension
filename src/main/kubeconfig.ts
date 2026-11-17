@@ -48,6 +48,9 @@ export function parseAksKubeconfig(base64: string): { endpoint: ClusterEndpoint;
   const cluster = doc?.clusters?.[0]?.cluster;
   const server = str(cluster?.server);
   if (!server) throw new Error("Cluster credential has no cluster server");
+  const certificateAuthorityData = str(cluster?.["certificate-authority-data"]);
+  // Without a CA the server would be checked against the system roots, which any public host passes.
+  if (!certificateAuthorityData) throw new Error("Cluster credential has no certificate authority");
   const user = doc?.users?.[0]?.user;
   const secret: AdminSecret = {};
   const cert = fromBase64(user?.["client-certificate-data"]);
@@ -57,7 +60,7 @@ export function parseAksKubeconfig(base64: string): { endpoint: ClusterEndpoint;
   if (key !== undefined) secret.clientKeyData = key;
   if (token !== undefined) secret.token = token;
   return {
-    endpoint: { server, certificateAuthorityData: str(cluster?.["certificate-authority-data"]) ?? "" },
+    endpoint: { server, certificateAuthorityData },
     secret,
   };
 }
