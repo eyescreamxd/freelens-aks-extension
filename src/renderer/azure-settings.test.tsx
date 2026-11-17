@@ -126,7 +126,7 @@ describe("AzureSettingsView", () => {
     });
     const store: ClusterStore = {
       clusters: { k1: { ...base, localAccountsDisabled: false } },
-      overrides: {},
+      overrides: { k1: { mode: "admin" } },
       clusterInfo: { k1: goodInfo },
     };
     render(<AzureSettingsView entity={{ getId: () => "k1" }} client={fake.client} store={store} />);
@@ -151,5 +151,22 @@ describe("AzureSettingsView", () => {
       />,
     );
     expect(screen.getByText(/not in the last discovered list/)).toBeTruthy();
+  });
+
+  it("offers Reset admin credentials only when admin is the selected mode, like the cluster menu", async () => {
+    setup({ localAccountsDisabled: false });
+    await screen.findByText("one@example.com");
+    expect(screen.queryByRole("button", { name: "Reset admin credentials" })).toBeNull();
+  });
+
+  it("offers Reset admin credentials for a cluster that uses admin", async () => {
+    setup({ localAccountsDisabled: false }, { overrides: { mode: "admin" } });
+    expect(await screen.findByRole("button", { name: "Reset admin credentials" })).toBeTruthy();
+  });
+
+  it("marks each fact name as a row header", async () => {
+    setup({});
+    await screen.findByText("one@example.com");
+    expect(screen.getAllByRole("rowheader").map((h) => h.textContent)).toContain("Account");
   });
 });

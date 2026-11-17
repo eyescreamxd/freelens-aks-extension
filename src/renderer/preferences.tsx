@@ -85,8 +85,10 @@ function AccountRow({
   );
 }
 
-function ClientIdField({ store }: { store: ClientIdStore }) {
-  const [value, setValue] = useState(store.clientId);
+/** Shows the stored client ID until the user edits it, so a value the store syncs in later is not hidden. */
+const ClientIdField = observer(function ClientIdField({ store }: { store: ClientIdStore }) {
+  const [draft, setDraft] = useState<string | undefined>(undefined);
+  const value = draft ?? store.clientId;
   const effective = value.trim() === "" ? AZURE_CLI_CLIENT_ID : value.trim();
   const valid = isValidClientId(effective);
   return (
@@ -98,14 +100,14 @@ function ClientIdField({ store }: { store: ClientIdStore }) {
           size={40}
           value={value}
           placeholder={AZURE_CLI_CLIENT_ID}
-          onChange={(event) => setValue(event.target.value)}
+          onChange={(event) => setDraft(event.target.value)}
         />
         <Button
           label="Save"
           disabled={!valid || effective === store.clientId}
           onClick={() => {
             store.setClientId(effective);
-            setValue(effective);
+            setDraft(undefined);
           }}
         />
       </div>
@@ -115,7 +117,7 @@ function ClientIdField({ store }: { store: ClientIdStore }) {
       </div>
     </div>
   );
-}
+});
 
 function StatusWarnings({ status }: { status: AksStatus }) {
   return (

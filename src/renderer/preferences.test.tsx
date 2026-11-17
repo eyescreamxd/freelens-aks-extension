@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { observable, runInAction } from "mobx";
+import { act } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { fakeClient } from "../../test/fake-client";
 import { type AksStatus, IPC } from "../common/ipc";
@@ -135,5 +137,19 @@ describe("PreferencesView", () => {
     expect(save.disabled).toBe(true);
     fireEvent.click(save);
     expect(s.setClientId).not.toHaveBeenCalled();
+  });
+
+  it("shows a client ID that the synced store delivers after the first render", async () => {
+    const s = observable({ clientId: "", setClientId: vi.fn() });
+    const fake = fakeClient({ [IPC.status]: { ok: true, value: status() } });
+    render(<PreferencesView client={fake.client} store={s} />);
+    const input = (await screen.findByLabelText("Client ID")) as HTMLInputElement;
+    expect(input.value).toBe("");
+    act(() => {
+      runInAction(() => {
+        s.clientId = GOOD;
+      });
+    });
+    await waitFor(() => expect(input.value).toBe(GOOD));
   });
 });

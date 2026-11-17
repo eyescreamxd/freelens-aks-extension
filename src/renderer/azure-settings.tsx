@@ -66,7 +66,9 @@ function Switch<T extends string>({
 function Fact({ name, children }: { name: string; children: string }) {
   return (
     <tr>
-      <th style={{ textAlign: "left", paddingRight: 16, ...mutedStyle }}>{name}</th>
+      <th scope="row" style={{ textAlign: "left", paddingRight: 16, ...mutedStyle }}>
+        {name}
+      </th>
       <td>{children}</td>
     </tr>
   );
@@ -175,7 +177,8 @@ export const AzureSettingsView = observer(function AzureSettingsView({
 
       <div style={rowStyle}>
         <Button label="Refresh cluster config" disabled={busy} onClick={() => void call(IPC.refreshCluster, key)} />
-        {modes.includes("admin") && (
+        {/* Like the cluster menu: only when admin is the mode in use, where a cached admin credential matters. */}
+        {mode === "admin" && (
           <Button label="Reset admin credentials" disabled={busy} onClick={() => void resetAdmin()} />
         )}
       </div>
