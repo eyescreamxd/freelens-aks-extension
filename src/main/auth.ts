@@ -153,16 +153,20 @@ export class AuthService {
     });
     if (!result.account) throw new Error("Sign-in did not return an account");
     const info = toAccountInfo(result.account);
-    const order = this.deps.getOrder();
-    if (!order.includes(info.accountId)) this.deps.setOrder([...order, info.accountId]);
+    this.appendToOrder(info.accountId);
     return info;
+  }
+
+  private appendToOrder(accountId: string): void {
+    const order = this.deps.getOrder();
+    if (!order.includes(accountId)) this.deps.setOrder([...order, accountId]);
   }
 
   async signInTenant(accountId: string, tenantId: string): Promise<void> {
     await this.requireStorage();
     const account = await this.findProfile(accountId);
     if (!account) throw new NeedsSignInError({ accountId, tenantId });
-    await this.getApp().acquireTokenInteractive({
+    const result = await this.getApp().acquireTokenInteractive({
       scopes: [ARM_SCOPE],
       authority: `${AUTHORITY_BASE}/${tenantId}`,
       loginHint: account.username,
@@ -170,6 +174,8 @@ export class AuthService {
       successTemplate: SUCCESS_TEMPLATE,
       errorTemplate: ERROR_TEMPLATE,
     });
+    // The login hint is only a hint: the user may pick another account in the browser, which is then a new one.
+    if (result.account) this.appendToOrder(result.account.homeAccountId);
   }
 
   async accounts(): Promise<AccountInfo[]> {

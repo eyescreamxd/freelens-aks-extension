@@ -371,4 +371,11 @@ describe("AuthService", () => {
     await t.secrets.drain();
     expect([...t.data.keys()]).toEqual([]);
   });
+
+  it("signInTenant orders an account the user picked instead of the hinted one", async () => {
+    const t = setup({ order: ["acc1"], fake: { nextAccounts: [msalAccount("acc2")] } });
+    await t.secrets.writeMsalCache(JSON.stringify([msalAccount("acc1")]));
+    await t.auth.signInTenant("acc1", "t7");
+    expect(t.order.ids).toEqual(["acc1", "acc2"]);
+  });
 });
