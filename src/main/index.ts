@@ -288,6 +288,11 @@ export default class AksMain extends Main.LensExtension {
           this.server = opened.server;
           endpoint = opened.endpoint;
           reassigned = opened.reassigned;
+          if (reassigned) {
+            // Something else held the old endpoint (an unsafe folder, a listener in the way) and may have seen
+            // requests: kubeconfig keys derived from the old nonce stop working. The catalog apply below rewrites them.
+            nonce = await secrets.rotateNonce();
+          }
           controller.update({ endpoint: "ok" });
         } catch (error) {
           Common.logger.warn(`[AKS-CONNECTOR]: the credential endpoint did not start: ${errorMessage(error)}`);

@@ -3,6 +3,7 @@ import { chmod, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises
 import { join } from "node:path";
 import { parse, stringify } from "yaml";
 import { isClusterKey, isTenantId } from "../common/model";
+import { deriveClusterKey } from "../helper/protocol";
 import { renameWithRetry } from "./fs-util";
 
 export interface ClusterEndpoint {
@@ -24,6 +25,7 @@ export interface ExecTarget {
   execPath: string;
   helperPath: string;
   endpoint: string;
+  /** Never written: each kubeconfig gets the key derived from it for its cluster. */
   nonce: string;
 }
 
@@ -88,7 +90,8 @@ export function buildExecKubeconfig(clusterKey: string, ep: ClusterEndpoint, t: 
               { name: "ELECTRON_RUN_AS_NODE", value: "1" },
               { name: "NODE_OPTIONS", value: "" },
               { name: "FREELENS_AKS_ENDPOINT", value: t.endpoint },
-              { name: "FREELENS_AKS_NONCE", value: t.nonce },
+              // The cluster's own key, never the nonce: a kubeconfig that leaks opens this cluster only.
+              { name: "FREELENS_AKS_KEY", value: deriveClusterKey(t.nonce, clusterKey) },
             ],
             interactiveMode: "Never",
             provideClusterInfo: false,

@@ -1,12 +1,16 @@
-import { timingSafeEqual } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { lstat, mkdir, unlink } from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
 import {
+  deriveClusterKey,
   type ExecCredentialStatus,
-  type HelperRequest,
   type HelperResponse,
+  handshakeProof,
+  isHex64,
   MAX_REQUEST_BYTES,
+  PROTOCOL_VERSION,
+  proofMatches,
 } from "../helper/protocol";
 import { errorMessage } from "./controller";
 
@@ -14,9 +18,16 @@ export type Resolve = (clusterKey: string) => Promise<ExecCredentialStatus>;
 
 const MAX_ENDPOINT_BYTES = 100;
 const REQUEST_IDLE_MS = 10_000;
+/** From connect until the helper's proof: an honest helper answers the challenge at once. */
+const HANDSHAKE_DEADLINE_MS = 10_000;
 // Below the helper's 60 s response timeout, so the helper gets an answer instead of timing out.
 const REQUEST_DEADLINE_MS = 55_000;
+/** kubectl runs one helper per request burst; a handful in parallel is plenty. */
+const MAX_CONNECTIONS = 16;
 const MIN_NONCE_LENGTH = 32;
+
+/** The answer to a request of the first protocol, which sent the nonce itself. */
+export const OUTDATED_HELPER = "Outdated AKS connector kubeconfig: reconnect the cluster from Freelens";
 
 /** Builds the local endpoint: a named pipe on Windows, a socket in a private directory on POSIX. */
 export function endpointPath(platform: NodeJS.Platform, base: string, endpointId: string): string {
@@ -49,10 +60,14 @@ export interface HelperServerDeps {
   resolve: Resolve;
   isKnown: (key: string) => boolean;
   watchdogMs?: number;
-  /** How long a connection may stay silent before its request line arrives. Default 10 s. */
+  /** How long a connection may stay silent while it has a line to send. Default 10 s. */
   idleMs?: number;
-  /** Overall time allowed for answering one request. Default 55 s. */
+  /** From connect until the helper's proof has arrived. Default 10 s. */
+  handshakeMs?: number;
+  /** Overall time allowed for answering one request once the helper proved itself. Default 55 s. */
   deadlineMs?: number;
+  /** Connections served at once; more are refused by the operating system's listener. Default 16. */
+  maxConnections?: number;
   /** Called when the watchdog cannot listen again; the next tick retries. */
   onError?: (error: unknown) => void;
   /** Called when the watchdog listened again, after a vanished socket file or an earlier failure. */
@@ -64,24 +79,26 @@ export interface HelperServerDeps {
   prepareDir?: (dir: string) => Promise<"ok" | "unsafe">;
 }
 
-function nonceMatches(expected: string, given: string): boolean {
-  // An empty or short expected nonce must never authorize anything.
-  if (expected.length < MIN_NONCE_LENGTH) return false;
-  const a = Buffer.from(expected);
-  const b = Buffer.from(given);
-  return a.length === b.length && timingSafeEqual(a, b);
-}
+type Hello = { kind: "hello"; clusterKey: string; cc: string } | { kind: "outdated" } | { kind: "bad" };
 
-function parseRequest(line: string): HelperRequest | undefined {
+function parseLine(line: string): Record<string, unknown> | undefined {
   try {
     const value: unknown = JSON.parse(line);
-    if (typeof value !== "object" || value === null) return undefined;
-    const { nonce, clusterKey } = value as Record<string, unknown>;
-    if (typeof nonce !== "string" || typeof clusterKey !== "string") return undefined;
-    return { nonce, clusterKey };
+    return typeof value === "object" && value !== null && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : undefined;
   } catch {
     return undefined;
   }
+}
+
+function parseHello(line: string): Hello {
+  const value = parseLine(line);
+  if (value === undefined) return { kind: "bad" };
+  if ("nonce" in value) return { kind: "outdated" };
+  const { v, clusterKey, cc } = value;
+  if (v !== PROTOCOL_VERSION || !isHex64(clusterKey) || !isHex64(cc)) return { kind: "bad" };
+  return { kind: "hello", clusterKey, cc };
 }
 
 /**
@@ -99,7 +116,10 @@ function isLive(endpoint: string): Promise<boolean> {
   });
 }
 
-/** Local server that hands exec credentials to the helper, guarded by a nonce. */
+/**
+ * Local server that hands exec credentials to the helper after a mutual proof of the per-cluster key (see
+ * `../helper/protocol`). Nothing secret crosses the connection before the helper proved itself.
+ */
 export class HelperServer {
   private server: net.Server | undefined;
   private watchdog: NodeJS.Timeout | undefined;
@@ -157,6 +177,7 @@ export class HelperServer {
   private async listen(): Promise<void> {
     await this.removeStaleSocket();
     const server = net.createServer((socket) => this.handle(socket));
+    server.maxConnections = this.deps.maxConnections ?? MAX_CONNECTIONS;
     await new Promise<void>((resolve, reject) => {
       server.once("error", (error: NodeJS.ErrnoException) => {
         reject(error.code === "EADDRINUSE" ? new EndpointInUseError() : error);
@@ -213,16 +234,34 @@ export class HelperServer {
     }
   }
 
+  /**
+   * The per-cluster key the helper must prove. For an unknown cluster, or without a usable nonce, a random key: the
+   * challenge then looks the same, so a peer learns nothing about which clusters exist, and its proof fails.
+   */
+  private keyFor(clusterKey: string): string {
+    try {
+      const nonce = this.deps.getNonce();
+      if (nonce.length >= MIN_NONCE_LENGTH && this.deps.isKnown(clusterKey)) return deriveClusterKey(nonce, clusterKey);
+    } catch {
+      // Fall through to a key nobody has.
+    }
+    return randomBytes(32).toString("hex");
+  }
+
   private handle(socket: net.Socket): void {
     this.sockets.add(socket);
     socket.once("close", () => this.sockets.delete(socket));
     let buffer = Buffer.alloc(0);
-    let done = false;
-    let answering = false;
+    let step: "hello" | "proof" | "answering" | "done" = "hello";
+    let expected: { clusterKey: string; clientProof: string } | undefined;
     const idleMs = this.deps.idleMs ?? REQUEST_IDLE_MS;
+    // Absolute: a peer that trickles bytes cannot keep the handshake open past it.
+    const handshake = setTimeout(() => socket.destroy(), this.deps.handshakeMs ?? HANDSHAKE_DEADLINE_MS);
+    socket.once("close", () => clearTimeout(handshake));
     const reply = (response: HelperResponse) => {
-      if (done) return;
-      done = true;
+      if (step === "done") return;
+      step = "done";
+      clearTimeout(handshake);
       socket.end(`${JSON.stringify(response)}\n`);
       // A client that never closes its side must not hold the connection forever.
       socket.setTimeout(idleMs, () => socket.destroy());
@@ -230,43 +269,58 @@ export class HelperServer {
     socket.setTimeout(idleMs, () => socket.destroy());
     socket.on("error", () => socket.destroy());
     socket.on("data", (chunk: Buffer) => {
-      // One request per connection: data after the request line is ignored.
-      if (done || answering) return;
+      // One request per connection: data after the proof line is ignored.
+      if (step === "answering" || step === "done") return;
       buffer = Buffer.concat([buffer, chunk]);
       const newline = buffer.indexOf(0x0a);
       const lineLength = newline === -1 ? buffer.length : newline;
       if (lineLength > MAX_REQUEST_BYTES) return reply({ ok: false, error: "bad request" });
       if (newline === -1) return;
-      answering = true;
-      // The request is complete: the idle timer must not cut a slow resolver short.
+      const line = buffer.subarray(0, newline).toString("utf8");
+      buffer = buffer.subarray(newline + 1);
+
+      if (step === "hello") {
+        const hello = parseHello(line);
+        if (hello.kind === "outdated") return reply({ ok: false, error: OUTDATED_HELPER });
+        if (hello.kind === "bad") return reply({ ok: false, error: "bad request" });
+        const k = this.keyFor(hello.clusterKey);
+        const sc = randomBytes(32).toString("hex");
+        expected = {
+          clusterKey: hello.clusterKey,
+          clientProof: handshakeProof(k, "client", hello.cc, sc, hello.clusterKey),
+        };
+        step = "proof";
+        socket.write(`${JSON.stringify({ sc, proof: handshakeProof(k, "server", hello.cc, sc, hello.clusterKey) })}\n`);
+        return;
+      }
+
+      const proof = parseLine(line)?.proof;
+      if (expected === undefined || !proofMatches(expected.clientProof, proof)) {
+        return reply({ ok: false, error: "unauthorized" });
+      }
+      step = "answering";
+      clearTimeout(handshake);
+      // The helper proved itself: the idle timer must not cut a slow resolver short.
       socket.setTimeout(0);
-      void this.answerWithin(buffer.subarray(0, newline).toString("utf8")).then(reply);
+      void this.answerWithin(expected.clusterKey).then(reply);
     });
   }
 
-  private async answerWithin(line: string): Promise<HelperResponse> {
+  private async answerWithin(clusterKey: string): Promise<HelperResponse> {
     let timer: NodeJS.Timeout | undefined;
     const deadline = new Promise<HelperResponse>((resolve) => {
       timer = setTimeout(() => resolve({ ok: false, error: "timed out" }), this.deps.deadlineMs ?? REQUEST_DEADLINE_MS);
     });
     try {
-      return await Promise.race([this.answer(line), deadline]);
+      return await Promise.race([this.answer(clusterKey), deadline]);
     } finally {
       clearTimeout(timer);
     }
   }
 
-  private async answer(line: string): Promise<HelperResponse> {
-    const request = parseRequest(line);
-    if (!request) return { ok: false, error: "bad request" };
+  private async answer(clusterKey: string): Promise<HelperResponse> {
     try {
-      if (!nonceMatches(this.deps.getNonce(), request.nonce)) return { ok: false, error: "unauthorized" };
-      if (!this.deps.isKnown(request.clusterKey)) return { ok: false, error: "unknown cluster" };
-    } catch {
-      return { ok: false, error: "credential error" };
-    }
-    try {
-      return { ok: true, status: await this.deps.resolve(request.clusterKey) };
+      return { ok: true, status: await this.deps.resolve(clusterKey) };
     } catch (error) {
       // Resolver messages are written to be user-facing and free of secrets; their length is bounded too.
       return { ok: false, error: error instanceof Error ? errorMessage(error) : "credential error" };

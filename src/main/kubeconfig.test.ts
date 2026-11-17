@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { deriveClusterKey } from "../helper/protocol";
 import { buildExecKubeconfig, KubeconfigWriter, parseAksKubeconfig } from "./kubeconfig";
 
 const b64 = (s: string): string => Buffer.from(s, "utf8").toString("base64");
@@ -88,7 +89,7 @@ describe("buildExecKubeconfig", () => {
     execPath: "/opt/Freelens/freelens",
     helperPath: "/ext/bin/helper.mjs",
     endpoint: "/tmp/s.sock",
-    nonce: "n0nce",
+    nonce: "n0nce-n0nce-n0nce-n0nce-n0nce-n0nce",
   };
 
   it("builds a secret-free exec kubeconfig", () => {
@@ -111,8 +112,9 @@ describe("buildExecKubeconfig", () => {
       { name: "ELECTRON_RUN_AS_NODE", value: "1" },
       { name: "NODE_OPTIONS", value: "" },
       { name: "FREELENS_AKS_ENDPOINT", value: target.endpoint },
-      { name: "FREELENS_AKS_NONCE", value: target.nonce },
+      { name: "FREELENS_AKS_KEY", value: deriveClusterKey(target.nonce, "abc123") },
     ]);
+    expect(text).not.toContain(target.nonce);
     expect(text).not.toContain("client-key-data");
     expect(text).not.toContain("client-certificate-data");
     expect(text).not.toContain("token:");
@@ -130,7 +132,7 @@ describe("buildExecKubeconfig", () => {
     expect(exec.command).toBe(tricky.execPath);
     expect(exec.args[0]).toBe(tricky.helperPath);
     expect(exec.env[2].value).toBe(tricky.endpoint);
-    expect(exec.env[3].value).toBe(tricky.nonce);
+    expect(exec.env[3].value).toBe(deriveClusterKey(tricky.nonce, "k"));
     expect(exec.env[1].value).toBe("");
   });
 
