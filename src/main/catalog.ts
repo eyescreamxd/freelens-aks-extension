@@ -37,8 +37,9 @@ export class AksCatalog {
     return this.enqueue(() => this.applyNow(clusters));
   }
 
+  /** Removal only: never calls exec(), so sign-out clears the catalog even when no nonce or endpoint exists. */
   clear(): Promise<void> {
-    return this.enqueue(() => this.applyNow([]));
+    return this.enqueue(() => this.removeAllBut(new Set()));
   }
 
   private enqueue(task: () => Promise<void>): Promise<void> {
@@ -58,7 +59,11 @@ export class AksCatalog {
       this.upsertEntity(c);
       this.known.set(c.key, c);
     }
-    // Removals come from the live entities as well as `known`, so a failed earlier apply cannot leak them.
+    await this.removeAllBut(wanted);
+  }
+
+  /** Removals come from the live entities as well as `known`, so a failed earlier apply cannot leak them. */
+  private async removeAllBut(wanted: Set<string>): Promise<void> {
     const stale = new Set([...this.known.keys(), ...this.entities.map((e) => e.getId())]);
     for (const key of stale) {
       if (!wanted.has(key)) await this.remove(key);
@@ -116,7 +121,11 @@ export class AksCatalog {
   private async remove(key: string): Promise<void> {
     const entity = this.entities.find((e) => e.getId() === key);
     if (entity) {
-      if (this.deps.isConnected(key)) await entity.disconnect();
+      try {
+        if (this.deps.isConnected(key)) await entity.disconnect();
+      } catch {
+        // A failed disconnect must not keep the entity: its account may be signed out already.
+      }
       this.entities.remove(entity);
     }
     const c = this.known.get(key);

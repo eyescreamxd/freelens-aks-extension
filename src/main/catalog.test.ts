@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, type Mock } from "vitest";
 import { parse } from "yaml";
 import { AksCatalog } from "./catalog";
-import { KubeconfigWriter } from "./kubeconfig";
+import { type ExecTarget, KubeconfigWriter } from "./kubeconfig";
 
 import type { AksCluster, ClusterInfo, ClusterOverrides } from "../common/model";
 
@@ -47,13 +47,14 @@ function setup(
     info?: Record<string, ClusterInfo>;
     overrides?: Record<string, ClusterOverrides>;
     connected?: Set<string>;
+    exec?: () => Promise<ExecTarget>;
   } = {},
 ) {
   const writer = new KubeconfigWriter(dir);
   const connected = opts.connected ?? new Set<string>();
   const catalog = new AksCatalog({
     writer,
-    exec: async () => ({ execPath: "/node", helperPath: "/helper.js", endpoint: "ep", nonce: "n" }),
+    exec: opts.exec ?? (async () => ({ execPath: "/node", helperPath: "/helper.js", endpoint: "ep", nonce: "n" })),
     usernameOf: (id) => `${id}@example.com`,
     getInfo: (k) => opts.info?.[k],
     getOverrides: (k) => opts.overrides?.[k],
@@ -255,5 +256,34 @@ describe("AksCatalog", () => {
     const { catalog } = setup({ overrides: { [a.key]: { accountId: "b" } } });
     await catalog.apply([a]);
     expect(catalog.entities[0].metadata.labels["azure-account"]).toBe("b@example.com");
+  });
+
+  it("clear() removes entities and files without needing exec()", async () => {
+    let failExec = false;
+    const exec = async (): Promise<ExecTarget> => {
+      if (failExec) throw new Error("nonce unavailable");
+      return { execPath: "/node", helperPath: "/helper.js", endpoint: "ep", nonce: "n" };
+    };
+    const a = cluster("a");
+    const { catalog, writer } = setup({ exec });
+    await catalog.apply([a]);
+    failExec = true;
+    await catalog.clear();
+    expect(catalog.entities).toHaveLength(0);
+    await expect(stat(writer.pathFor("t1", a.key))).rejects.toThrow();
+  });
+
+  it("clear() still removes a connected cluster whose disconnect fails", async () => {
+    const a = cluster("a");
+    const b = cluster("b");
+    const connected = new Set<string>();
+    const { catalog, writer } = setup({ connected });
+    await catalog.apply([a, b]);
+    connected.add(a.key);
+    (catalog.entities[0].disconnect as Mock).mockRejectedValueOnce(new Error("busy"));
+    await catalog.clear();
+    expect(catalog.entities).toHaveLength(0);
+    await expect(stat(writer.pathFor("t1", a.key))).rejects.toThrow();
+    await expect(stat(writer.pathFor("t1", b.key))).rejects.toThrow();
   });
 });

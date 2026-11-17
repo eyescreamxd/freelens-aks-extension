@@ -57,7 +57,10 @@
     "@types/react",
     "mobx",
     "mobx-react",
-    "react"
+    "react",
+    // the Electron of the running Freelens, which the main bundle leaves
+    // external (vite.config.mjs); declared as a devDependency for its types
+    "electron"
   ],
 
   "typescript": {

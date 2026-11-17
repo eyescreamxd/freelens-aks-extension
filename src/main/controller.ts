@@ -1,0 +1,149 @@
+import type { AksStatus } from "../common/ipc";
+import type { AksCluster, DiscoveryAccount } from "../common/model";
+import type { AccountInfo } from "./auth";
+import type { AksCatalog } from "./catalog";
+import type { DiscoveryService } from "./discovery";
+import type { KubeconfigWriter } from "./kubeconfig";
+
+const MAX_MESSAGE = 300;
+
+/** A plain, bounded message for the UI. Our own errors never carry tokens, certificates or the nonce. */
+export function errorMessage(error: unknown): string {
+  if (!(error instanceof Error) || error.message === "") return "Unexpected error";
+  return error.message.length > MAX_MESSAGE ? `${error.message.slice(0, MAX_MESSAGE - 1)}…` : error.message;
+}
+
+export interface ControllerDeps {
+  discovery: Pick<DiscoveryService, "refresh">;
+  catalog: Pick<AksCatalog, "apply">;
+  writer: Pick<KubeconfigWriter, "listKeys" | "remove">;
+  store: {
+    readonly clusters: Record<string, AksCluster>;
+    setClusters(clusters: Record<string, AksCluster>): void;
+    setLastRefresh(iso: string | undefined): void;
+    readonly lastRefresh?: string;
+  };
+  initial: Pick<AksStatus, "storage" | "storageSource" | "helper" | "endpoint">;
+  now?: () => Date;
+}
+
+type Listener = (status: AksStatus) => void;
+
+/** Owns the status shown in the UI and the one refresh pipeline: discovery, store, catalog, orphan cleanup. */
+export class AksController {
+  private state: AksStatus;
+  private readonly listeners = new Set<Listener>();
+  private current: Promise<void> | undefined;
+  private pending: Promise<void> | undefined;
+
+  constructor(private readonly deps: ControllerDeps) {
+    this.state = {
+      ...deps.initial,
+      accounts: [],
+      lastRefresh: deps.store.lastRefresh,
+      refreshing: false,
+      signingIn: false,
+    };
+  }
+
+  status(): AksStatus {
+    return structuredClone(this.state);
+  }
+
+  onChange(listener: Listener): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  update(patch: Partial<AksStatus>): void {
+    this.state = { ...this.state, ...patch };
+    const snapshot = this.status();
+    for (const listener of this.listeners) {
+      try {
+        listener(snapshot);
+      } catch {
+        // A listener (a closed renderer, say) must not break the state change.
+      }
+    }
+  }
+
+  /** Shows signed-in accounts before the first refresh, so labels and the UI have usernames. */
+  seedAccounts(accounts: AccountInfo[]): void {
+    this.update({
+      accounts: accounts.map((a) => ({ accountId: a.accountId, username: a.username, state: "ok", tenants: [] })),
+    });
+  }
+
+  usernameOf(accountId: string): string {
+    return this.state.accounts.find((a) => a.accountId === accountId)?.username ?? "";
+  }
+
+  markNeedsSignIn(accountId: string | undefined, tenantId?: string): void {
+    if (accountId === undefined) return;
+    const accounts = this.state.accounts.map((a): DiscoveryAccount => {
+      if (a.accountId !== accountId) return a;
+      const tenant = tenantId === undefined ? undefined : a.tenants.find((t) => t.tenantId === tenantId);
+      if (tenant === undefined) return { ...a, state: "needs-sign-in" };
+      return {
+        ...a,
+        tenants: a.tenants.map((t) => (t === tenant ? { ...t, state: "needs-sign-in" } : t)),
+      };
+    });
+    this.update({ accounts });
+  }
+
+  /** Joins the refresh in flight, or starts one. */
+  refresh(): Promise<void> {
+    return this.current ?? this.start();
+  }
+
+  /** Guarantees a refresh that starts after this call, e.g. after a sign-in; callers meanwhile share it. */
+  refreshAfterChange(): Promise<void> {
+    if (this.current === undefined) return this.start();
+    this.pending ??= this.current
+      .catch(() => undefined)
+      .then(() => {
+        this.pending = undefined;
+        return this.refresh();
+      });
+    return this.pending;
+  }
+
+  /** Rewrites the kubeconfig of every stored cluster, then removes files of clusters no longer stored. */
+  async applyAll(): Promise<void> {
+    await this.deps.catalog.apply(Object.values(this.deps.store.clusters));
+    await this.cleanupOrphans();
+  }
+
+  async cleanupOrphans(): Promise<void> {
+    const known = this.deps.store.clusters;
+    for (const { tenantId, clusterKey } of await this.deps.writer.listKeys()) {
+      if (!Object.hasOwn(known, clusterKey)) await this.deps.writer.remove(tenantId, clusterKey);
+    }
+  }
+
+  private start(): Promise<void> {
+    const run: Promise<void> = this.run().finally(() => {
+      if (this.current === run) this.current = undefined;
+    });
+    this.current = run;
+    return run;
+  }
+
+  private async run(): Promise<void> {
+    this.update({ refreshing: true });
+    try {
+      const result = await this.deps.discovery.refresh();
+      const lastRefresh = (this.deps.now?.() ?? new Date()).toISOString();
+      this.deps.store.setClusters(Object.fromEntries(result.clusters.map((c) => [c.key, c])));
+      this.deps.store.setLastRefresh(lastRefresh);
+      // Labels read usernames, so accounts go first.
+      this.state = { ...this.state, accounts: result.accounts, lastRefresh };
+      await this.applyAll();
+      this.update({ refreshing: false, error: undefined });
+    } catch (error) {
+      this.update({ refreshing: false, error: errorMessage(error) });
+      throw error;
+    }
+  }
+}

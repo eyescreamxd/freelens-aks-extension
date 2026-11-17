@@ -1,0 +1,203 @@
+import { type AksStatus, IPC, type IpcResult } from "../common/ipc";
+import { NeedsSignInError } from "./auth";
+import { errorMessage } from "./controller";
+
+import type { AksCluster, AuthMode, ClusterOverrides, ServerKind } from "../common/model";
+import type { AuthService } from "./auth";
+import type { CredentialBroker } from "./broker";
+import type { AksCatalog } from "./catalog";
+import type { AksController } from "./controller";
+import type { DiscoveryService } from "./discovery";
+import type { SecretStore } from "./secret-store";
+
+/** An interactive sign-in gives up after this; MSAL's loopback listener cannot be cancelled and may stay open. */
+const SIGN_IN_TIMEOUT_MS = 5 * 60_000;
+
+export const RESET_ADMIN_NOTE = "Admin credentials cleared; takes effect after reconnect";
+const UNAVAILABLE = "Secure storage is unavailable";
+
+export interface HandlerDeps {
+  controller: Pick<
+    AksController,
+    "status" | "update" | "refresh" | "refreshAfterChange" | "applyAll" | "cleanupOrphans" | "markNeedsSignIn"
+  >;
+  auth: Pick<AuthService, "addAccount" | "signInTenant" | "signOut">;
+  discovery: Pick<DiscoveryService, "refreshClusterConfig">;
+  broker: Pick<CredentialBroker, "resetAdmin">;
+  catalog: Pick<AksCatalog, "clear">;
+  secrets: Pick<SecretStore, "rotateNonce" | "deleteAdmin">;
+  store: {
+    readonly clusters: Record<string, AksCluster>;
+    setClusters(clusters: Record<string, AksCluster>): void;
+    setOverrides(key: string, overrides: ClusterOverrides | undefined): void;
+  };
+  /** Hands a rotated nonce to the helper server and the kubeconfig writer. */
+  setNonce: (nonce: string) => void;
+  /** Drops per-account caches, such as the account's ARM client. */
+  forgetAccount: (accountId: string) => void;
+  signInTimeoutMs?: number;
+}
+
+/** One function per IPC channel. Arguments come from the renderer, so each is checked. Nothing throws. */
+export interface AksHandlers {
+  status(): Promise<IpcResult<AksStatus>>;
+  addAccount(): Promise<IpcResult>;
+  signInTenant(accountId: unknown, tenantId: unknown): Promise<IpcResult>;
+  signOut(accountId: unknown): Promise<IpcResult>;
+  refresh(): Promise<IpcResult>;
+  refreshCluster(clusterKey: unknown): Promise<IpcResult>;
+  resetAdmin(clusterKey: unknown): Promise<IpcResult<string>>;
+  setOverrides(clusterKey: unknown, overrides: unknown): Promise<IpcResult>;
+}
+
+const MODES: readonly AuthMode[] = ["entra", "admin"];
+const SERVERS: readonly ServerKind[] = ["public", "private"];
+
+function isNonEmptyString(v: unknown): v is string {
+  return typeof v === "string" && v !== "";
+}
+
+/** Keeps only known fields with valid values. */
+function toOverrides(raw: unknown): ClusterOverrides | undefined {
+  if (raw === undefined || raw === null || typeof raw !== "object") return undefined;
+  const { mode, server, accountId } = raw as Record<string, unknown>;
+  const out: ClusterOverrides = {};
+  if (MODES.includes(mode as AuthMode)) out.mode = mode as AuthMode;
+  if (SERVERS.includes(server as ServerKind)) out.server = server as ServerKind;
+  if (isNonEmptyString(accountId)) out.accountId = accountId;
+  return Object.keys(out).length === 0 ? undefined : out;
+}
+
+export function createHandlers(deps: HandlerDeps): AksHandlers {
+  const { controller, store } = deps;
+  const timeoutMs = deps.signInTimeoutMs ?? SIGN_IN_TIMEOUT_MS;
+  let signingIn = false;
+
+  const run = async <T>(task: () => Promise<T>): Promise<IpcResult<T>> => {
+    try {
+      return { ok: true, value: await task() };
+    } catch (error) {
+      if (error instanceof NeedsSignInError) controller.markNeedsSignIn(error.accountId, error.tenantId);
+      return { ok: false, error: errorMessage(error) };
+    }
+  };
+
+  const knownCluster = (key: unknown): AksCluster => {
+    if (!isNonEmptyString(key) || !Object.hasOwn(store.clusters, key)) throw new Error("Unknown cluster");
+    return store.clusters[key];
+  };
+
+  /** One interactive sign-in at a time, bounded by a timeout; then a refresh that sees the result. */
+  const interactive = async (signIn: () => Promise<unknown>): Promise<void> => {
+    if (signingIn) throw new Error("Sign-in already in progress");
+    signingIn = true;
+    controller.update({ signingIn: true });
+    const attempt = signIn();
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<"timeout">((resolve) => {
+      timer = setTimeout(() => resolve("timeout"), timeoutMs);
+    });
+    try {
+      if ((await Promise.race([attempt, timeout])) === "timeout") {
+        // A browser sign-in finished after we gave up still adds the account: show it when it lands.
+        attempt.then(
+          () => controller.refreshAfterChange().catch(() => undefined),
+          () => undefined,
+        );
+        throw new Error("Sign-in timed out");
+      }
+    } finally {
+      clearTimeout(timer);
+      signingIn = false;
+      controller.update({ signingIn: false });
+    }
+    await controller.refreshAfterChange();
+  };
+
+  return {
+    status: () => run(async () => controller.status()),
+
+    addAccount: () => run(() => interactive(() => deps.auth.addAccount())),
+
+    signInTenant: (accountId, tenantId) =>
+      run(async () => {
+        if (!isNonEmptyString(accountId) || !isNonEmptyString(tenantId)) throw new Error("Invalid arguments");
+        await interactive(() => deps.auth.signInTenant(accountId, tenantId));
+      }),
+
+    signOut: (accountId) =>
+      run(async () => {
+        if (!isNonEmptyString(accountId)) throw new Error("Invalid arguments");
+        const before = Object.keys(store.clusters);
+        const { last } = await deps.auth.signOut(accountId);
+        deps.forgetAccount(accountId);
+        if (last) {
+          // Removal only: works without a nonce, which signOut has just deleted with all other secrets.
+          await deps.catalog.clear();
+          deps.setNonce(await deps.secrets.rotateNonce());
+          store.setClusters({});
+          await controller.cleanupOrphans();
+          controller.update({ accounts: [] });
+          return;
+        }
+        // The refresh stores the clusters the other accounts still see and applies the catalog.
+        await controller.refreshAfterChange();
+        for (const key of before) {
+          if (!Object.hasOwn(store.clusters, key)) await deps.secrets.deleteAdmin(key);
+        }
+      }),
+
+    refresh: () => run(() => controller.refresh()),
+
+    refreshCluster: (clusterKey) =>
+      run(async () => {
+        const cluster = knownCluster(clusterKey);
+        await deps.broker.resetAdmin(cluster.key);
+        await deps.discovery.refreshClusterConfig(cluster);
+        await controller.applyAll();
+      }),
+
+    resetAdmin: (clusterKey) =>
+      run(async () => {
+        await deps.broker.resetAdmin(knownCluster(clusterKey).key);
+        return RESET_ADMIN_NOTE;
+      }),
+
+    setOverrides: (clusterKey, overrides) =>
+      run(async () => {
+        const cluster = knownCluster(clusterKey);
+        store.setOverrides(cluster.key, toOverrides(overrides));
+        // Rewrites only files whose content changed, e.g. a new server; no ARM call.
+        await controller.applyAll();
+      }),
+  };
+}
+
+/** Handlers for a host without usable secure storage: status only, everything else refused. */
+export function createUnavailableHandlers(status: () => AksStatus): AksHandlers {
+  const refuse = async (): Promise<IpcResult<never>> => ({ ok: false, error: UNAVAILABLE });
+  return {
+    status: async () => ({ ok: true, value: status() }),
+    addAccount: refuse,
+    signInTenant: refuse,
+    signOut: refuse,
+    refresh: refuse,
+    refreshCluster: refuse,
+    resetAdmin: refuse,
+    setOverrides: refuse,
+  };
+}
+
+type Handle = (channel: string, handler: (event: unknown, ...args: unknown[]) => Promise<unknown>) => void;
+
+/** Registers every request channel of `IPC` (all but the `statusChanged` broadcast) with `handle`. */
+export function bindHandlers(handle: Handle, handlers: AksHandlers): void {
+  handle(IPC.status, () => handlers.status());
+  handle(IPC.addAccount, () => handlers.addAccount());
+  handle(IPC.signInTenant, (_event, accountId, tenantId) => handlers.signInTenant(accountId, tenantId));
+  handle(IPC.signOut, (_event, accountId) => handlers.signOut(accountId));
+  handle(IPC.refresh, () => handlers.refresh());
+  handle(IPC.refreshCluster, (_event, clusterKey) => handlers.refreshCluster(clusterKey));
+  handle(IPC.resetAdmin, (_event, clusterKey) => handlers.resetAdmin(clusterKey));
+  handle(IPC.setOverrides, (_event, clusterKey, overrides) => handlers.setOverrides(clusterKey, overrides));
+}

@@ -2,27 +2,16 @@ import {
   type AksCluster,
   type ClusterInfo,
   type ClusterOverrides,
+  type DiscoveryAccount,
   selectAuthMode,
   selectServerKind,
+  type TenantStatus,
 } from "../common/model";
 import { type ArmClient, ArmError, toAksCluster } from "./arm-client";
 import { type AccountInfo, NeedsSignInError } from "./auth";
 import { parseAksKubeconfig } from "./kubeconfig";
 
-export interface TenantStatus {
-  tenantId: string;
-  displayName: string;
-  state: "ok" | "needs-sign-in" | "error";
-  error?: string;
-}
-
-export interface DiscoveryAccount {
-  accountId: string;
-  username: string;
-  state: "ok" | "needs-sign-in" | "error";
-  error?: string;
-  tenants: TenantStatus[];
-}
+export type { DiscoveryAccount, TenantStatus } from "../common/model";
 
 export interface DiscoveryResult {
   /** Merged by key; accountIds are the union in sign-in order. */

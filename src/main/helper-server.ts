@@ -42,7 +42,7 @@ export class EndpointInUseError extends Error {
   }
 }
 
-interface HelperServerDeps {
+export interface HelperServerDeps {
   endpoint: string;
   getNonce: () => string;
   resolve: Resolve;
@@ -52,6 +52,8 @@ interface HelperServerDeps {
   idleMs?: number;
   /** Overall time allowed for answering one request. Default 55 s. */
   deadlineMs?: number;
+  /** Called when the watchdog cannot listen again; the next tick retries. */
+  onError?: (error: unknown) => void;
 }
 
 function nonceMatches(expected: string, given: string): boolean {
@@ -179,8 +181,13 @@ export class HelperServer {
     if (this.stopped) return;
     try {
       await this.listen();
-    } catch {
+    } catch (error) {
       // `server` stays undefined, so the next watchdog tick tries again.
+      try {
+        this.deps.onError?.(error);
+      } catch {
+        // A failing reporter must not stop the watchdog.
+      }
     }
   }
 

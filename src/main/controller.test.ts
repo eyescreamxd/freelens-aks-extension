@@ -1,0 +1,209 @@
+import { describe, expect, it, vi } from "vitest";
+import { AksController, errorMessage } from "./controller";
+
+import type { AksCluster, DiscoveryAccount } from "../common/model";
+import type { DiscoveryResult } from "./discovery";
+
+function cluster(key: string, tenantId = "t1"): AksCluster {
+  return {
+    key,
+    resourceId: `/subscriptions/s/resourceGroups/rg/providers/Microsoft.ContainerService/managedClusters/${key}`,
+    name: key,
+    tenantId,
+    tenantName: "T",
+    subscriptionId: "s",
+    subscriptionName: "S",
+    resourceGroup: "rg",
+    location: "westeurope",
+    kubernetesVersion: "1.30.0",
+    powerState: "Running",
+    aadManaged: true,
+    aadLegacy: false,
+    azureRbac: false,
+    localAccountsDisabled: false,
+    privateCluster: false,
+    fqdn: `${key}.example.io`,
+    accountIds: ["a"],
+  };
+}
+
+const account = (id: string, tenants: DiscoveryAccount["tenants"] = []): DiscoveryAccount => ({
+  accountId: id,
+  username: `${id}@example.com`,
+  state: "ok",
+  tenants,
+});
+
+function deferred<T>() {
+  let resolve!: (v: T) => void;
+  let reject!: (e: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function setup(results: Array<Promise<DiscoveryResult> | DiscoveryResult> = []) {
+  const store = {
+    clusters: {} as Record<string, AksCluster>,
+    lastRefresh: undefined as string | undefined,
+    setClusters: vi.fn((c: Record<string, AksCluster>) => {
+      store.clusters = c;
+    }),
+    setLastRefresh: vi.fn((iso: string | undefined) => {
+      store.lastRefresh = iso;
+    }),
+  };
+  const files: Array<{ tenantId: string; clusterKey: string }> = [];
+  const calls: string[] = [];
+  const discovery = {
+    refresh: vi.fn(async () => {
+      calls.push("discovery");
+      const next = results.shift();
+      if (next === undefined) return { clusters: [], accounts: [] };
+      return next;
+    }),
+  };
+  const catalog = {
+    apply: vi.fn(async (list: AksCluster[]) => {
+      calls.push(`apply:${list.map((c) => c.key).join(",")}`);
+    }),
+  };
+  const writer = {
+    listKeys: vi.fn(async () => [...files]),
+    remove: vi.fn(async (tenantId: string, clusterKey: string) => {
+      calls.push(`remove:${clusterKey}`);
+      const i = files.findIndex((f) => f.clusterKey === clusterKey && f.tenantId === tenantId);
+      if (i >= 0) files.splice(i, 1);
+    }),
+  };
+  const controller = new AksController({
+    discovery,
+    catalog,
+    writer,
+    store,
+    now: () => new Date("2026-11-17T10:00:00Z"),
+    initial: { storage: "available", storageSource: "host", helper: "ok", endpoint: "ok" },
+  });
+  return { controller, store, discovery, catalog, writer, files, calls };
+}
+
+describe("AksController.refresh", () => {
+  it("stores clusters and last refresh, applies the catalog and publishes accounts", async () => {
+    const { controller, store, catalog } = setup([{ clusters: [cluster("k1")], accounts: [account("a")] }]);
+    const seen: boolean[] = [];
+    controller.onChange((s) => seen.push(s.refreshing));
+    await controller.refresh();
+    expect(Object.keys(store.clusters)).toEqual(["k1"]);
+    expect(store.lastRefresh).toBe("2026-11-17T10:00:00.000Z");
+    expect(catalog.apply).toHaveBeenCalledWith([store.clusters.k1]);
+    expect(controller.status()).toMatchObject({ refreshing: false, accounts: [account("a")] });
+    expect(seen).toEqual([true, false]);
+  });
+
+  it("knows usernames before the catalog is applied", async () => {
+    const { controller, catalog } = setup([{ clusters: [cluster("k1")], accounts: [account("a")] }]);
+    let name = "";
+    catalog.apply.mockImplementationOnce(async () => {
+      name = controller.usernameOf("a");
+    });
+    await controller.refresh();
+    expect(name).toBe("a@example.com");
+    expect(controller.usernameOf("missing")).toBe("");
+  });
+
+  it("serializes refreshes: concurrent callers share one run", async () => {
+    const gate = deferred<DiscoveryResult>();
+    const { controller, discovery } = setup([gate.promise]);
+    const first = controller.refresh();
+    const second = controller.refresh();
+    expect(discovery.refresh).toHaveBeenCalledTimes(1);
+    gate.resolve({ clusters: [], accounts: [] });
+    await Promise.all([first, second]);
+    expect(discovery.refresh).toHaveBeenCalledTimes(1);
+    await controller.refresh();
+    expect(discovery.refresh).toHaveBeenCalledTimes(2);
+  });
+
+  it("refreshAfterChange runs once more after an in-flight refresh, shared by its callers", async () => {
+    const gate = deferred<DiscoveryResult>();
+    const { controller, discovery } = setup([gate.promise]);
+    const running = controller.refresh();
+    const a = controller.refreshAfterChange();
+    const b = controller.refreshAfterChange();
+    gate.resolve({ clusters: [], accounts: [] });
+    await Promise.all([running, a, b]);
+    expect(discovery.refresh).toHaveBeenCalledTimes(2);
+  });
+
+  it("reports a failed refresh in the status and rejects", async () => {
+    const { controller } = setup([Promise.reject(new Error("ARM GET /tenants failed: 500"))]);
+    await expect(controller.refresh()).rejects.toThrow("500");
+    expect(controller.status()).toMatchObject({ refreshing: false, error: "ARM GET /tenants failed: 500" });
+  });
+
+  it("removes orphan kubeconfig files after every refresh", async () => {
+    const { controller, files, writer } = setup([{ clusters: [cluster("k1")], accounts: [account("a")] }]);
+    files.push({ tenantId: "t1", clusterKey: "k1" }, { tenantId: "t9", clusterKey: "gone" });
+    await controller.refresh();
+    expect(writer.remove).toHaveBeenCalledTimes(1);
+    expect(writer.remove).toHaveBeenCalledWith("t9", "gone");
+  });
+
+  it("applyAll applies the stored clusters and then removes orphans", async () => {
+    const { controller, store, files, calls } = setup();
+    store.clusters = { k1: cluster("k1") };
+    files.push({ tenantId: "t1", clusterKey: "old" });
+    await controller.applyAll();
+    expect(calls).toEqual(["apply:k1", "remove:old"]);
+  });
+});
+
+describe("AksController status", () => {
+  it("marks a tenant as needing sign-in, or the account when the tenant is unknown", async () => {
+    const tenants = [{ tenantId: "t1", displayName: "T1", state: "ok" as const }];
+    const { controller } = setup([{ clusters: [], accounts: [account("a", tenants), account("b")] }]);
+    await controller.refresh();
+    const changes = vi.fn();
+    controller.onChange(changes);
+    controller.markNeedsSignIn("a", "t1");
+    controller.markNeedsSignIn("b", "t-unknown");
+    const s = controller.status();
+    expect(s.accounts[0].state).toBe("ok");
+    expect(s.accounts[0].tenants[0].state).toBe("needs-sign-in");
+    expect(s.accounts[1].state).toBe("needs-sign-in");
+    expect(changes).toHaveBeenCalledTimes(2);
+  });
+
+  it("returns copies, so callers cannot change the state", async () => {
+    const { controller } = setup([{ clusters: [], accounts: [account("a")] }]);
+    await controller.refresh();
+    controller.status().accounts[0].state = "error";
+    expect(controller.status().accounts[0].state).toBe("ok");
+  });
+
+  it("seeds accounts and usernames before the first refresh", () => {
+    const { controller } = setup();
+    controller.seedAccounts([{ accountId: "a", username: "a@example.com", homeTenantId: "h" }]);
+    expect(controller.usernameOf("a")).toBe("a@example.com");
+    expect(controller.status().accounts).toEqual([account("a")]);
+  });
+
+  it("a listener that throws does not break updates", () => {
+    const { controller } = setup();
+    controller.onChange(() => {
+      throw new Error("renderer gone");
+    });
+    expect(() => controller.update({ notice: "x" })).not.toThrow();
+    expect(controller.status().notice).toBe("x");
+  });
+});
+
+describe("errorMessage", () => {
+  it("passes plain messages and caps their length", () => {
+    expect(errorMessage(new Error("boom"))).toBe("boom");
+    expect(errorMessage("not an error")).toBe("Unexpected error");
+    expect(errorMessage(new Error("x".repeat(1000))).length).toBeLessThanOrEqual(300);
+  });
+});

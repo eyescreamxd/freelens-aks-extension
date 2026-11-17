@@ -205,6 +205,20 @@ describe("HelperServer", () => {
     expect(await call(endpoint, NONCE, "known")).toMatchObject({ ok: true });
   });
 
+  it.skipIf(!posix)("reports a failed relisten through onError and keeps retrying", async () => {
+    const onError = vi.fn();
+    const { server, endpoint } = makeServer({ watchdogMs: 30, onError });
+    await server.start();
+    // The whole directory is gone, so listen fails with ENOENT until it comes back.
+    rmSync(join(endpoint, ".."), { recursive: true, force: true });
+    await new Promise((r) => setTimeout(r, 200));
+    expect(onError).toHaveBeenCalled();
+    expect(onError.mock.calls[0][0]).toBeInstanceOf(Error);
+    mkdirSync(join(endpoint, ".."), { recursive: true });
+    await new Promise((r) => setTimeout(r, 200));
+    expect(await call(endpoint, NONCE, "known")).toMatchObject({ ok: true });
+  });
+
   it("stop closes the server", async () => {
     const { server, endpoint } = makeServer();
     await server.start();

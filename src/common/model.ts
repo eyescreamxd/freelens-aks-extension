@@ -77,3 +77,18 @@ export interface ClusterInfo {
   endpoints: Partial<Record<ServerKind, { server: string; certificateAuthorityData: string }>>;
   error?: string;
 }
+
+export interface TenantStatus {
+  tenantId: string;
+  displayName: string;
+  state: "ok" | "needs-sign-in" | "error";
+  error?: string;
+}
+
+export interface DiscoveryAccount {
+  accountId: string;
+  username: string;
+  state: "ok" | "needs-sign-in" | "error";
+  error?: string;
+  tenants: TenantStatus[];
+}

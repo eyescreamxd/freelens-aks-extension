@@ -1,0 +1,127 @@
+import { EventEmitter } from "node:events";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { installHelper, selfTestHelper } from "./self-test";
+import type { spawn as nodeSpawn } from "node:child_process";
+
+interface FakeChild extends EventEmitter {
+  stdout: EventEmitter;
+  stderr: EventEmitter;
+  kill: ReturnType<typeof vi.fn>;
+}
+
+function fakeSpawn(behave: (child: FakeChild) => void) {
+  const calls: Array<{ command: string; args: readonly string[]; options: { env?: NodeJS.ProcessEnv } }> = [];
+  const spawn = ((command: string, args: readonly string[], options: { env?: NodeJS.ProcessEnv }) => {
+    calls.push({ command, args, options });
+    const child = new EventEmitter() as FakeChild;
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    child.kill = vi.fn();
+    queueMicrotask(() => behave(child));
+    return child;
+  }) as unknown as typeof nodeSpawn;
+  return { spawn, calls };
+}
+
+describe("selfTestHelper", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("is true for stdout ok and exit code 0", async () => {
+    const { spawn, calls } = fakeSpawn((c) => {
+      c.stdout.emit("data", Buffer.from("ok\n"));
+      c.emit("close", 0);
+    });
+    await expect(selfTestHelper("/app/freelens", "/ext/bin/helper.js", spawn)).resolves.toBe(true);
+    expect(calls[0].command).toBe("/app/freelens");
+    expect(calls[0].args).toEqual(["/ext/bin/helper.js", "--self-test"]);
+  });
+
+  it("is false for exit code 9", async () => {
+    const { spawn } = fakeSpawn((c) => {
+      c.stdout.emit("data", Buffer.from("ok\n"));
+      c.emit("close", 9);
+    });
+    await expect(selfTestHelper("/app/freelens", "/h.js", spawn)).resolves.toBe(false);
+  });
+
+  it("is false for other output", async () => {
+    const { spawn } = fakeSpawn((c) => {
+      c.stdout.emit("data", Buffer.from("not ok\n"));
+      c.emit("close", 0);
+    });
+    await expect(selfTestHelper("/app/freelens", "/h.js", spawn)).resolves.toBe(false);
+  });
+
+  it("is false when the process cannot start", async () => {
+    const { spawn } = fakeSpawn((c) => c.emit("error", new Error("ENOENT")));
+    await expect(selfTestHelper("/missing", "/h.js", spawn)).resolves.toBe(false);
+  });
+
+  it("is false after a 10 s timeout and kills the process", async () => {
+    vi.useFakeTimers();
+    let child: FakeChild | undefined;
+    const { spawn } = fakeSpawn((c) => {
+      child = c;
+    });
+    const result = selfTestHelper("/app/freelens", "/h.js", spawn);
+    await vi.advanceTimersByTimeAsync(9_999);
+    let settled = false;
+    void result.then(() => {
+      settled = true;
+    });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(result).resolves.toBe(false);
+    expect(child?.kill).toHaveBeenCalled();
+  });
+
+  it("runs as Node with the inherited environment and an empty NODE_OPTIONS", async () => {
+    const { spawn, calls } = fakeSpawn((c) => c.emit("close", 0));
+    await selfTestHelper("/app/freelens", "/h.js", spawn);
+    const env = calls[0].options.env ?? {};
+    expect(env.ELECTRON_RUN_AS_NODE).toBe("1");
+    expect(env.NODE_OPTIONS).toBe("");
+    // A spread copy keeps the key's own case, which Windows does not fix, so look it up regardless of case.
+    const get = (name: string) => Object.entries(env).find(([k]) => k.toLowerCase() === name.toLowerCase())?.[1];
+    expect(get("PATH")).toBe(process.env.PATH);
+    if (process.env.SystemRoot !== undefined) expect(get("SystemRoot")).toBe(process.env.SystemRoot);
+  });
+});
+
+describe("installHelper", () => {
+  let dir: string;
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), "aks-helper-"));
+  });
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it("copies once and skips identical bytes", async () => {
+    const src = join(dir, "helper.js");
+    const dest = join(dir, "folder", "bin", "helper.js");
+    await writeFile(src, "console.log('v1');\n");
+    await expect(installHelper(src, dest)).resolves.toBe(true);
+    expect(await readFile(dest, "utf8")).toBe("console.log('v1');\n");
+    const before = (await stat(dest)).mtimeMs;
+    await new Promise((r) => setTimeout(r, 20));
+    await expect(installHelper(src, dest)).resolves.toBe(false);
+    expect((await stat(dest)).mtimeMs).toBe(before);
+  });
+
+  it("replaces a different file", async () => {
+    const src = join(dir, "helper.js");
+    const dest = join(dir, "bin", "helper.js");
+    await writeFile(src, "v2");
+    await installHelper(src, dest);
+    await writeFile(src, "v3");
+    await expect(installHelper(src, dest)).resolves.toBe(true);
+    expect(await readFile(dest, "utf8")).toBe("v3");
+  });
+});
