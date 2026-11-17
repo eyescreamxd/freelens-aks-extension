@@ -75,7 +75,33 @@ export const Renderer = {
   },
 };
 
+// Only what the catalog code touches: the data, `getId()` and a `disconnect`
+// spy. The host sets `status.phase`/`enabled` itself; the stub does not.
+class KubernetesCluster {
+  metadata: Record<string, unknown> & { uid: string; name: string; labels: Record<string, string> };
+  spec: Record<string, unknown>;
+  status: Record<string, unknown>;
+  disconnect = vi.fn(async () => {});
+
+  constructor(data: {
+    metadata: KubernetesCluster["metadata"];
+    spec: Record<string, unknown>;
+    status: Record<string, unknown>;
+  }) {
+    this.metadata = data.metadata;
+    this.spec = data.spec;
+    this.status = data.status;
+  }
+
+  getId() {
+    return this.metadata.uid;
+  }
+}
+
 export const Common = {
+  Catalog: {
+    KubernetesCluster,
+  },
   logger: {
     debug: vi.fn(),
     info: vi.fn(),

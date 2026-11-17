@@ -6,10 +6,11 @@ import {
   PublicClientApplication,
   type TokenCacheContext,
 } from "@azure/msal-node";
+import { AZURE_CLI_CLIENT_ID } from "../common/model";
 
 import type { SecretStore } from "./secret-store";
 
-export const AZURE_CLI_CLIENT_ID = "04b07795-8ddb-461a-bbee-02f9e1bf7b46";
+export { AZURE_CLI_CLIENT_ID };
 export const ARM_SCOPE = "https://management.azure.com/.default";
 export const AKS_SCOPE = "6dae42f8-4368-4678-94ff-3960e28e3630/.default";
 

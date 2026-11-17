@@ -1,0 +1,258 @@
+import { describe, expect, it, vi } from "vitest";
+import { ArmError, type ArmManagedCluster, type ArmSubscription, type ArmTenant } from "./arm-client";
+import { NeedsSignInError } from "./auth";
+import { DiscoveryService } from "./discovery";
+
+import type { ClusterInfo } from "../common/model";
+
+const b64 = (s: string): string => Buffer.from(s, "utf8").toString("base64");
+const kubeconfig = (server: string): string =>
+  b64(
+    JSON.stringify({
+      clusters: [{ name: "c", cluster: { server, "certificate-authority-data": "Q0E=" } }],
+      users: [{ name: "u", user: { "client-key-data": b64("KEY"), token: "SECRET-TOKEN" } }],
+    }),
+  );
+
+function mc(sub: string, rg: string, name: string, props: Record<string, unknown> = {}): ArmManagedCluster {
+  return {
+    id: `/subscriptions/${sub}/resourceGroups/${rg}/providers/Microsoft.ContainerService/managedClusters/${name}`,
+    name,
+    location: "westeurope",
+    properties: { fqdn: `${name}.hcp.example.io`, aadProfile: { managed: true }, ...props },
+  };
+}
+
+interface FakeData {
+  tenants: ArmTenant[];
+  subs?: Record<string, ArmSubscription[] | Error>;
+  clusters?: Record<string, ArmManagedCluster[] | Error>;
+  tenantsError?: Error;
+}
+
+type CredFn = (resourceId: string) => Promise<string>;
+
+function fakeArm(d: FakeData, cred: { user?: CredFn; admin?: CredFn } = {}) {
+  return {
+    listTenants: vi.fn(async () => {
+      if (d.tenantsError) throw d.tenantsError;
+      return d.tenants;
+    }),
+    listSubscriptions: vi.fn(async (t: string) => {
+      const v = d.subs?.[t] ?? [];
+      if (v instanceof Error) throw v;
+      return v;
+    }),
+    listManagedClusters: vi.fn(async (_t: string, s: string) => {
+      const v = d.clusters?.[s] ?? [];
+      if (v instanceof Error) throw v;
+      return v;
+    }),
+    listUserCredential: vi.fn(async (_t: string, id: string, _kind: string) =>
+      cred.user ? cred.user(id) : kubeconfig("https://u:443"),
+    ),
+    listAdminCredential: vi.fn(async (_t: string, id: string, _kind: string) =>
+      cred.admin ? cred.admin(id) : kubeconfig("https://a:443"),
+    ),
+  };
+}
+
+type Arm = ReturnType<typeof fakeArm>;
+
+function setup(arms: Record<string, Arm>, opts: { concurrency?: number } = {}) {
+  const info: Record<string, ClusterInfo> = {};
+  const setInfo = vi.fn((k: string, v: ClusterInfo) => {
+    info[k] = v;
+  });
+  const svc = new DiscoveryService({
+    accounts: async () => Object.keys(arms).map((id) => ({ accountId: id, username: `${id}@x`, homeTenantId: "h" })),
+    armFor: (id) => arms[id] as never,
+    clusterKey: (rid) => `key:${rid.toLowerCase()}`,
+    concurrency: opts.concurrency ?? 4,
+    getInfo: (k) => info[k],
+    setInfo,
+    getOverrides: () => undefined,
+  });
+  return { svc, info, setInfo };
+}
+
+const T1: ArmTenant = { tenantId: "t1", displayName: "Tenant 1" };
+const T2: ArmTenant = { tenantId: "t2", displayName: "Tenant 2" };
+const sub = (tenantId: string, id: string): ArmSubscription => ({
+  subscriptionId: id,
+  displayName: `Sub ${id}`,
+  tenantId,
+  state: "Enabled",
+});
+const forbidden = async (): Promise<string> => {
+  throw new ArmError("forbidden", 403);
+};
+
+describe("DiscoveryService", () => {
+  it("marks a tenant needs-sign-in when listSubscriptions asks for it and keeps other tenants", async () => {
+    const arm = fakeArm({
+      tenants: [T1, T2],
+      subs: { t1: [sub("t1", "s1")], t2: new NeedsSignInError({ tenantId: "t2" }) },
+      clusters: { s1: [mc("s1", "rg", "a")] },
+    });
+    const r = await setup({ a: arm }).svc.refresh();
+    expect(r.clusters.map((c) => c.name)).toEqual(["a"]);
+    expect(r.accounts[0].tenants.map((t) => [t.tenantId, t.state])).toEqual([
+      ["t1", "ok"],
+      ["t2", "needs-sign-in"],
+    ]);
+    expect(r.accounts[0].state).toBe("ok");
+  });
+
+  it("collects clusters of two accounts, each with its own accountIds", async () => {
+    const a = fakeArm({ tenants: [T1], subs: { t1: [sub("t1", "s1")] }, clusters: { s1: [mc("s1", "rg", "a")] } });
+    const b = fakeArm({ tenants: [T2], subs: { t2: [sub("t2", "s2")] }, clusters: { s2: [mc("s2", "rg", "b")] } });
+    const r = await setup({ a, b }).svc.refresh();
+    expect(r.clusters.map((c) => [c.name, c.accountIds])).toEqual([
+      ["a", ["a"]],
+      ["b", ["b"]],
+    ]);
+  });
+
+  it("merges a cluster seen by two accounts and fetches its credential once, as the first account", async () => {
+    const data: FakeData = { tenants: [T1], subs: { t1: [sub("t1", "s1")] }, clusters: { s1: [mc("s1", "rg", "a")] } };
+    const a = fakeArm(data);
+    const b = fakeArm(data);
+    const r = await setup({ a, b }).svc.refresh();
+    expect(r.clusters).toHaveLength(1);
+    expect(r.clusters[0].accountIds).toEqual(["a", "b"]);
+    expect(a.listUserCredential).toHaveBeenCalledTimes(1);
+    expect(b.listUserCredential).not.toHaveBeenCalled();
+  });
+
+  it("keeps the clusters of account b when account a needs sign-in", async () => {
+    const a = fakeArm({ tenants: [], tenantsError: new NeedsSignInError({ accountId: "a" }) });
+    const b = fakeArm({ tenants: [T2], subs: { t2: [sub("t2", "s2")] }, clusters: { s2: [mc("s2", "rg", "b")] } });
+    const r = await setup({ a, b }).svc.refresh();
+    expect(r.clusters.map((c) => c.name)).toEqual(["b"]);
+    expect(r.accounts[0]).toMatchObject({ accountId: "a", tenants: [], state: "needs-sign-in" });
+    expect(r.accounts[1].state).toBe("ok");
+  });
+
+  it("skips a subscription whose clusters fail with 403 and keeps its neighbour", async () => {
+    const arm = fakeArm({
+      tenants: [T1],
+      subs: { t1: [sub("t1", "s1"), sub("t1", "s2")] },
+      clusters: { s1: new ArmError("forbidden", 403), s2: [mc("s2", "rg", "b")] },
+    });
+    const r = await setup({ a: arm }).svc.refresh();
+    expect(r.clusters.map((c) => c.name)).toEqual(["b"]);
+    expect(r.accounts[0].tenants[0].state).toBe("ok");
+    expect(r.accounts[0].tenants[0].error).toBe("Some subscriptions could not be listed");
+  });
+
+  it("gives clusters with the same name in different resource groups different keys", async () => {
+    const arm = fakeArm({
+      tenants: [T1],
+      subs: { t1: [sub("t1", "s1")] },
+      clusters: { s1: [mc("s1", "rg1", "prod"), mc("s1", "rg2", "prod")] },
+    });
+    const r = await setup({ a: arm }).svc.refresh();
+    expect(r.clusters).toHaveLength(2);
+    expect(new Set(r.clusters.map((c) => c.key)).size).toBe(2);
+  });
+
+  const one = (props: Record<string, unknown> = {}, cred: { user?: CredFn; admin?: CredFn } = {}) =>
+    fakeArm({ tenants: [T1], subs: { t1: [sub("t1", "s1")] }, clusters: { s1: [mc("s1", "rg", "a", props)] } }, cred);
+
+  it("fetches credentials once for a new cluster and not on a second refresh", async () => {
+    const arm = one();
+    const { svc, setInfo, info } = setup({ a: arm });
+    await svc.refresh();
+    expect(arm.listUserCredential).toHaveBeenCalledTimes(1);
+    expect(arm.listUserCredential).toHaveBeenCalledWith("t1", expect.any(String), "public");
+    expect(setInfo).toHaveBeenCalledTimes(1);
+    expect(Object.values(info)[0].endpoints.public).toEqual({
+      server: "https://u:443",
+      certificateAuthorityData: "Q0E=",
+    });
+    await svc.refresh();
+    expect(arm.listUserCredential).toHaveBeenCalledTimes(1);
+  });
+
+  it("requests the private kind when the cluster only has a private fqdn", async () => {
+    const arm = one({
+      fqdn: undefined,
+      privateFQDN: "a.privatelink.io",
+      apiServerAccessProfile: { enablePrivateCluster: true },
+    });
+    const { svc, info } = setup({ a: arm });
+    await svc.refresh();
+    expect(arm.listUserCredential).toHaveBeenCalledWith("t1", expect.any(String), "private");
+    expect(Object.keys(Object.values(info)[0].endpoints)).toEqual(["private"]);
+  });
+
+  it("falls back to admin credentials on 403 in admin mode and stores only the endpoint", async () => {
+    const arm = one({ aadProfile: undefined }, { user: forbidden });
+    const { svc, info } = setup({ a: arm });
+    await svc.refresh();
+    expect(arm.listAdminCredential).toHaveBeenCalledTimes(1);
+    const stored = Object.values(info)[0];
+    expect(stored).toEqual({ endpoints: { public: { server: "https://a:443", certificateAuthorityData: "Q0E=" } } });
+    const text = JSON.stringify(stored);
+    expect(text).not.toContain("SECRET-TOKEN");
+    expect(text).not.toContain("clientKeyData");
+    expect(text).not.toContain("token");
+  });
+
+  it("records a no-access error when user and admin credentials are both forbidden", async () => {
+    const arm = one({ aadProfile: undefined }, { user: forbidden, admin: forbidden });
+    const { svc, info } = setup({ a: arm });
+    await svc.refresh();
+    expect(Object.values(info)[0]).toEqual({ endpoints: {}, error: "no access to cluster config" });
+  });
+
+  it("does not cache anything on a transient credential failure", async () => {
+    const arm = one(
+      {},
+      {
+        user: async () => {
+          throw new ArmError("boom", 500);
+        },
+      },
+    );
+    const { svc, setInfo } = setup({ a: arm });
+    await svc.refresh();
+    expect(setInfo).not.toHaveBeenCalled();
+    await svc.refresh();
+    expect(arm.listUserCredential).toHaveBeenCalledTimes(2);
+  });
+
+  it("never runs more than `concurrency` credential calls at once", async () => {
+    const names = ["a", "b", "c", "d", "e", "f", "g"];
+    let active = 0;
+    let peak = 0;
+    const arm = fakeArm(
+      { tenants: [T1], subs: { t1: [sub("t1", "s1")] }, clusters: { s1: names.map((n) => mc("s1", "rg", n)) } },
+      {
+        user: async () => {
+          active++;
+          peak = Math.max(peak, active);
+          await new Promise((r) => setTimeout(r, 5));
+          active--;
+          return kubeconfig("https://u:443");
+        },
+      },
+    );
+    await setup({ a: arm }, { concurrency: 2 }).svc.refresh();
+    expect(arm.listUserCredential).toHaveBeenCalledTimes(7);
+    expect(peak).toBe(2);
+  });
+
+  it("refreshClusterConfig calls the credential API even when the cache holds an error", async () => {
+    const arm = one();
+    const { svc, info } = setup({ a: arm });
+    const r = await svc.refresh();
+    const key = r.clusters[0].key;
+    info[key] = { endpoints: {}, error: "no access to cluster config" };
+    await svc.refreshClusterConfig(r.clusters[0]);
+    expect(arm.listUserCredential).toHaveBeenCalledTimes(2);
+    expect(info[key].error).toBeUndefined();
+    expect(info[key].endpoints.public?.server).toBe("https://u:443");
+  });
+});

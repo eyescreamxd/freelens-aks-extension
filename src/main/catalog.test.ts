@@ -1,0 +1,228 @@
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, type Mock } from "vitest";
+import { parse } from "yaml";
+import { AksCatalog } from "./catalog";
+import { KubeconfigWriter } from "./kubeconfig";
+
+import type { AksCluster, ClusterInfo, ClusterOverrides } from "../common/model";
+
+let dir: string;
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), "aks-catalog-"));
+});
+afterEach(async () => {
+  await rm(dir, { recursive: true, force: true });
+});
+
+function cluster(name: string, extra: Partial<AksCluster> = {}): AksCluster {
+  return {
+    key: `key-${name}`,
+    resourceId: `/subscriptions/s/resourceGroups/rg/providers/Microsoft.ContainerService/managedClusters/${name}`,
+    name,
+    tenantId: "t1",
+    tenantName: "Tenant One",
+    subscriptionId: "s",
+    subscriptionName: "Sub One",
+    resourceGroup: "rg",
+    location: "westeurope",
+    kubernetesVersion: "1.30.0",
+    powerState: "Running",
+    aadManaged: true,
+    aadLegacy: false,
+    azureRbac: false,
+    localAccountsDisabled: false,
+    privateCluster: false,
+    fqdn: `${name}.hcp.example.io`,
+    accountIds: ["a"],
+    ...extra,
+  };
+}
+
+const CA = Buffer.from("CA-BYTES").toString("base64");
+
+function setup(
+  opts: {
+    info?: Record<string, ClusterInfo>;
+    overrides?: Record<string, ClusterOverrides>;
+    connected?: Set<string>;
+  } = {},
+) {
+  const writer = new KubeconfigWriter(dir);
+  const connected = opts.connected ?? new Set<string>();
+  const catalog = new AksCatalog({
+    writer,
+    exec: async () => ({ execPath: "/node", helperPath: "/helper.js", endpoint: "ep", nonce: "n" }),
+    usernameOf: (id) => `${id}@example.com`,
+    getInfo: (k) => opts.info?.[k],
+    getOverrides: (k) => opts.overrides?.[k],
+    isConnected: (k) => connected.has(k),
+  });
+  return { catalog, writer, connected };
+}
+
+const readCfg = async (path: string) =>
+  parse(await readFile(path, "utf8")) as { clusters: Array<{ cluster: Record<string, string> }> };
+const ep = (server: string) => ({ server, certificateAuthorityData: CA });
+
+describe("AksCatalog", () => {
+  it("creates entities and exec kubeconfigs", async () => {
+    const a = cluster("a");
+    const b = cluster("b", { privateCluster: true, azureRbac: true });
+    const { catalog, writer } = setup({
+      info: {
+        [a.key]: { endpoints: { public: ep("https://a:443") } },
+        [b.key]: { endpoints: { public: ep("https://b:443") } },
+      },
+    });
+    await catalog.apply([a, b]);
+    expect(catalog.entities).toHaveLength(2);
+    const e = catalog.entities[0];
+    expect(e.metadata.uid).toBe(a.key);
+    expect(e.metadata.source).toBe("azure-aks");
+    expect(e.metadata.name).toBe("a");
+    expect(e.metadata.labels).toEqual({
+      "azure-account": "a@example.com",
+      "azure-tenant": "Tenant One",
+      "azure-subscription": "Sub One",
+      "azure-resource-group": "rg",
+      "azure-region": "westeurope",
+      "aks-auth": "entra",
+      "aks-private": "false",
+      "aks-power-state": "Running",
+    });
+    expect(catalog.entities[1].metadata.labels["aks-auth"]).toBe("entra-azure-rbac");
+    expect(catalog.entities[1].metadata.labels["aks-private"]).toBe("true");
+    expect(e.spec.kubeconfigPath).toBe(writer.pathFor("t1", a.key));
+    expect(e.spec.kubeconfigContext).toBe(a.key);
+    expect((await readCfg(writer.pathFor("t1", a.key))).clusters[0].cluster.server).toBe("https://a:443");
+    expect((await stat(writer.pathFor("t1", b.key))).isFile()).toBe(true);
+    expect(catalog.find(a.key)).toEqual(a);
+  });
+
+  it("leaves files and connections alone on an identical apply", async () => {
+    const a = cluster("a");
+    const { catalog, writer, connected } = setup({ info: { [a.key]: { endpoints: { public: ep("https://a:443") } } } });
+    connected.add(a.key);
+    await catalog.apply([a]);
+    const before = (await stat(writer.pathFor("t1", a.key))).mtimeMs;
+    const entity = catalog.entities[0];
+    await new Promise((r) => setTimeout(r, 15));
+    await catalog.apply([a]);
+    expect((await stat(writer.pathFor("t1", a.key))).mtimeMs).toBe(before);
+    expect(catalog.entities[0]).toBe(entity);
+    expect(entity.disconnect).not.toHaveBeenCalled();
+  });
+
+  it("disconnects a connected removed cluster before deleting entity and file", async () => {
+    const a = cluster("a");
+    const b = cluster("b");
+    const { catalog, writer, connected } = setup();
+    await catalog.apply([a, b]);
+    connected.add(b.key);
+    const bEntity = catalog.entities[1];
+    const order: string[] = [];
+    (bEntity.disconnect as unknown as Mock).mockImplementation(async () => {
+      order.push(
+        `disconnect:${catalog.entities.length}:${await stat(writer.pathFor("t1", b.key)).then(
+          () => "file",
+          () => "nofile",
+        )}`,
+      );
+    });
+    await catalog.apply([a]);
+    expect(order).toEqual(["disconnect:2:file"]);
+    expect(catalog.entities.map((e) => e.metadata.uid)).toEqual([a.key]);
+    await expect(stat(writer.pathFor("t1", b.key))).rejects.toThrow();
+    expect(catalog.find(b.key)).toBeUndefined();
+  });
+
+  it("does not disconnect a removed cluster that is not connected", async () => {
+    const a = cluster("a");
+    const { catalog } = setup();
+    await catalog.apply([a]);
+    const entity = catalog.entities[0];
+    await catalog.apply([]);
+    expect(entity.disconnect).not.toHaveBeenCalled();
+    expect(catalog.entities).toHaveLength(0);
+  });
+
+  it("builds a kubeconfig from the ARM fqdn without CA when the cluster has no endpoint", async () => {
+    const a = cluster("a");
+    const { catalog, writer } = setup({ info: { [a.key]: { endpoints: {}, error: "no access to cluster config" } } });
+    await catalog.apply([a]);
+    const cfg = await readCfg(writer.pathFor("t1", a.key));
+    expect(cfg.clusters[0].cluster.server).toBe("https://a.hcp.example.io:443");
+    expect(cfg.clusters[0].cluster["certificate-authority-data"]).toBeUndefined();
+  });
+
+  it("labels a cluster with no usable mode as unavailable and keeps its own endpoint", async () => {
+    const a = cluster("a", { aadManaged: false, localAccountsDisabled: true });
+    const { catalog, writer } = setup({ info: { [a.key]: { endpoints: { public: ep("https://a:443") } } } });
+    await catalog.apply([a]);
+    expect(catalog.entities[0].metadata.labels["aks-auth"]).toBe("unavailable");
+    expect((await readCfg(writer.pathFor("t1", a.key))).clusters[0].cluster.server).toBe("https://a:443");
+  });
+
+  it("derives the private server from ARM with the stored CA, without ARM calls", async () => {
+    const a = cluster("a", { privateFqdn: "a.privatelink.example.io" });
+    const { catalog, writer } = setup({
+      info: { [a.key]: { endpoints: { public: ep("https://a:443") } } },
+      overrides: { [a.key]: { server: "private" } },
+    });
+    await catalog.apply([a]);
+    const cluster0 = (await readCfg(writer.pathFor("t1", a.key))).clusters[0].cluster;
+    expect(cluster0.server).toBe("https://a.privatelink.example.io:443");
+    expect(cluster0["certificate-authority-data"]).toBe(CA);
+  });
+
+  it("skips a cluster with neither fqdn nor endpoint", async () => {
+    const a = cluster("a", { fqdn: undefined });
+    const { catalog, writer } = setup();
+    await catalog.apply([a]);
+    expect(catalog.entities).toHaveLength(0);
+    await expect(stat(writer.pathFor("t1", a.key))).rejects.toThrow();
+  });
+
+  it("clear() removes all entities and files", async () => {
+    const a = cluster("a");
+    const b = cluster("b");
+    const { catalog, writer, connected } = setup();
+    connected.add(a.key);
+    await catalog.apply([a, b]);
+    const aEntity = catalog.entities[0];
+    await catalog.clear();
+    expect(aEntity.disconnect).toHaveBeenCalledTimes(1);
+    expect(catalog.entities).toHaveLength(0);
+    expect(await writer.listKeys()).toEqual([]);
+  });
+
+  it("handles an account signing out: drops its only cluster and relabels a shared one", async () => {
+    const x = cluster("x", { accountIds: ["a"] });
+    const y = cluster("y", { accountIds: ["a", "b"] });
+    const { catalog, writer, connected } = setup();
+    await catalog.apply([x, y]);
+    connected.add(x.key);
+    const xEntity = catalog.entities[0];
+    const yEntity = catalog.entities[1];
+    expect(yEntity.metadata.labels["azure-account"]).toBe("a@example.com");
+    const yPath = writer.pathFor("t1", y.key);
+    const before = (await stat(yPath)).mtimeMs;
+    await new Promise((r) => setTimeout(r, 15));
+    await catalog.apply([{ ...y, accountIds: ["b"] }]);
+    expect(xEntity.disconnect).toHaveBeenCalledTimes(1);
+    await expect(stat(writer.pathFor("t1", x.key))).rejects.toThrow();
+    expect(catalog.entities).toEqual([yEntity]);
+    expect(yEntity.disconnect).not.toHaveBeenCalled();
+    expect(yEntity.metadata.labels["azure-account"]).toBe("b@example.com");
+    expect((await stat(yPath)).mtimeMs).toBe(before);
+  });
+
+  it("uses the override account for the azure-account label when it sees the cluster", async () => {
+    const a = cluster("a", { accountIds: ["a", "b"] });
+    const { catalog } = setup({ overrides: { [a.key]: { accountId: "b" } } });
+    await catalog.apply([a]);
+    expect(catalog.entities[0].metadata.labels["azure-account"]).toBe("b@example.com");
+  });
+});

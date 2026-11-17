@@ -1,3 +1,6 @@
+/** Default public client ID (Azure CLI). */
+export const AZURE_CLI_CLIENT_ID = "04b07795-8ddb-461a-bbee-02f9e1bf7b46";
+
 export type AuthMode = "entra" | "admin";
 export type ServerKind = "public" | "private";
 
