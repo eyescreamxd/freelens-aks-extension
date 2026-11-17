@@ -6,11 +6,25 @@ import { renameWithRetry } from "./fs-util";
 
 const SELF_TEST_TIMEOUT_MS = 10_000;
 
+/** What the helper process needs to start on each platform; nothing else of Freelens' environment is passed. */
+const INHERITED_ENV = ["PATH", "SystemRoot", "HOME", "USERPROFILE", "TMP", "TEMP", "TMPDIR"];
+
+/** The allowlisted variables of `source` (read case-insensitively on Windows by `process.env` itself). */
+function helperEnv(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const name of INHERITED_ENV) {
+    const value = source[name];
+    if (value !== undefined) env[name] = value;
+  }
+  return { ...env, ELECTRON_RUN_AS_NODE: "1", NODE_OPTIONS: "" };
+}
+
 /** Runs `execPath helperPath --self-test` as Node; true only for stdout `ok` and exit code 0 within 10 s. */
 export function selfTestHelper(
   execPath: string,
   helperPath: string,
   spawn: typeof child_process.spawn = child_process.spawn,
+  source: NodeJS.ProcessEnv = process.env,
 ): Promise<boolean> {
   return new Promise((resolve) => {
     let settled = false;
@@ -24,7 +38,7 @@ export function selfTestHelper(
     let child: child_process.ChildProcess;
     try {
       child = spawn(execPath, [helperPath, "--self-test"], {
-        env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", NODE_OPTIONS: "" },
+        env: helperEnv(source),
         stdio: ["ignore", "pipe", "ignore"],
         windowsHide: true,
       });

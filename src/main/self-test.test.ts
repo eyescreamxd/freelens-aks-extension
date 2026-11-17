@@ -81,16 +81,32 @@ describe("selfTestHelper", () => {
     expect(child?.kill).toHaveBeenCalled();
   });
 
-  it("runs as Node with the inherited environment and an empty NODE_OPTIONS", async () => {
+  it("runs as Node with an allowlisted environment and an empty NODE_OPTIONS", async () => {
+    const { spawn, calls } = fakeSpawn((c) => c.emit("close", 0));
+    const source = {
+      PATH: "/bin",
+      SystemRoot: "C:/Windows",
+      HOME: "/home/u",
+      TMP: "/tmp",
+      NODE_OPTIONS: "--require /evil.js",
+      AZURE_CLIENT_SECRET: "SECRET",
+      ELECTRON_RUN_AS_NODE: "0",
+    };
+    await selfTestHelper("/app/freelens", "/h.js", spawn, source);
+    expect(calls[0].options.env).toEqual({
+      PATH: "/bin",
+      SystemRoot: "C:/Windows",
+      HOME: "/home/u",
+      TMP: "/tmp",
+      ELECTRON_RUN_AS_NODE: "1",
+      NODE_OPTIONS: "",
+    });
+  });
+
+  it("reads the real environment by default", async () => {
     const { spawn, calls } = fakeSpawn((c) => c.emit("close", 0));
     await selfTestHelper("/app/freelens", "/h.js", spawn);
-    const env = calls[0].options.env ?? {};
-    expect(env.ELECTRON_RUN_AS_NODE).toBe("1");
-    expect(env.NODE_OPTIONS).toBe("");
-    // A spread copy keeps the key's own case, which Windows does not fix, so look it up regardless of case.
-    const get = (name: string) => Object.entries(env).find(([k]) => k.toLowerCase() === name.toLowerCase())?.[1];
-    expect(get("PATH")).toBe(process.env.PATH);
-    if (process.env.SystemRoot !== undefined) expect(get("SystemRoot")).toBe(process.env.SystemRoot);
+    expect(calls[0].options.env?.PATH).toBe(process.env.PATH);
   });
 });
 
