@@ -234,3 +234,42 @@ describe("SecretStore admin cache ordering", () => {
     expect(data.has("admin.k1")).toBe(true);
   });
 });
+
+describe("SecretStore host behaviour", () => {
+  it("delegates isAvailable to the host", async () => {
+    const { creds } = createFake();
+    creds.isAvailable = async () => false;
+    await expect(new SecretStore(creds).isAvailable()).resolves.toBe(false);
+  });
+
+  it("passes a host rejection to the caller and keeps serving the queue after it", async () => {
+    const { creds, data } = createFake();
+    const store = new SecretStore(creds);
+    const set = creds.set;
+    let fail = true;
+    creds.set = async (key, value) => {
+      if (fail) {
+        fail = false;
+        throw new Error("keychain refused");
+      }
+      return set(key, value);
+    };
+    const failed = store.writeMsalCache("first");
+    const next = store.writeMsalCache("second");
+    await expect(failed).rejects.toThrow("keychain refused");
+    await expect(next).resolves.toBeUndefined();
+    expect(await store.readMsalCache()).toBe("second");
+    expect(data.get("msal.cache.count")).toBe("1");
+  });
+
+  it("moves a 4-byte character that would straddle the chunk limit whole into the next chunk", async () => {
+    const { creds, data } = createFake();
+    const store = new SecretStore(creds);
+    const text = `${"a".repeat(CHUNK_BYTES - 2)}😀b`;
+    await store.writeMsalCache(text);
+    expect(data.get("msal.cache.count")).toBe("2");
+    expect(data.get("msal.cache.0")).toBe("a".repeat(CHUNK_BYTES - 2));
+    expect(data.get("msal.cache.1")).toBe("😀b");
+    expect(await store.readMsalCache()).toBe(text);
+  });
+});
