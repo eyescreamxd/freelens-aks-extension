@@ -97,6 +97,22 @@ describe("AzureSettingsView", () => {
     expect(client.invoke).toHaveBeenCalledWith(IPC.setOverrides, "k1", { accountId: "a2" });
   });
 
+  it("says next to every switch that it takes effect after reconnect", async () => {
+    setup({
+      localAccountsDisabled: false,
+      privateFqdn: "c.privatelink.westeurope.azmk8s.io",
+      accountIds: ["a1", "a2"],
+    });
+    await screen.findByLabelText("Account");
+    expect(screen.getAllByText("Takes effect after reconnect")).toHaveLength(3);
+  });
+
+  it("shows no reconnect note without switches", async () => {
+    setup({});
+    await screen.findByText("one@example.com");
+    expect(screen.queryByText("Takes effect after reconnect")).toBeNull();
+  });
+
   it("refreshes the cluster config", async () => {
     const { client } = setup({});
     fireEvent.click(await screen.findByRole("button", { name: "Refresh cluster config" }));

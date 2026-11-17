@@ -20,7 +20,7 @@ Three bundles are built into `dist/`, one per Vite run:
 
 - `main.js` runs in the Freelens main process (`src/main/`).
 - `renderer.js` and `renderer.css` run in the cluster/catalog UI (`src/renderer/`). No Node or Electron.
-- `helper.js` is plain Node, run with `ELECTRON_RUN_AS_NODE=1` by the kubeconfig exec plugin
+- `helper.mjs` is plain Node, run with `ELECTRON_RUN_AS_NODE=1` by the kubeconfig exec plugin
   (`src/helper/`). It must not import `@freelensapp/extensions`, React or Electron.
 
 `src/common/` is code shared by main and renderer; each bundle carries its own copy.
@@ -133,7 +133,6 @@ mechanism; this is the list to check a change against.
 
 Neither `pnpm build` nor `pnpm dev` runs the type check, so a Node global in
 renderer code passes them; `pnpm type:check` and `type-check.yaml` catch it.
-
 
 ## Security
 

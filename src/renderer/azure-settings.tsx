@@ -29,6 +29,7 @@ export interface ClusterStore {
 
 const MODE_LABEL: Record<AuthMode, string> = { entra: "Entra ID", admin: "Admin" };
 const SERVER_LABEL: Record<ServerKind, string> = { public: "Public", private: "Private" };
+const RECONNECT_NOTE = "Takes effect after reconnect";
 
 function Switch<T extends string>({
   label,
@@ -43,17 +44,22 @@ function Switch<T extends string>({
   disabled: boolean;
   onChange: (value: T) => void;
 }) {
+  // A connected cluster keeps the credential it has until it reconnects; the kubeconfig does not change for a mode or
+  // account switch, so the note sits outside the label and does not become part of the select's name.
   return (
-    <label style={rowStyle}>
-      <span>{label}</span>
-      <select value={value} disabled={disabled} onChange={(event) => onChange(event.target.value as T)}>
-        {options.map((option) => (
-          <option key={option.value} value={option.value}>
-            {option.text}
-          </option>
-        ))}
-      </select>
-    </label>
+    <div style={rowStyle}>
+      <label style={rowStyle}>
+        <span>{label}</span>
+        <select value={value} disabled={disabled} onChange={(event) => onChange(event.target.value as T)}>
+          {options.map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.text}
+            </option>
+          ))}
+        </select>
+      </label>
+      <span style={mutedStyle}>{RECONNECT_NOTE}</span>
+    </div>
   );
 }
 

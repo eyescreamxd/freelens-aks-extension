@@ -1,4 +1,4 @@
-import type { ClusterOverrides, DiscoveryAccount } from "./model";
+import type { DiscoveryAccount } from "./model";
 
 /** Channels between the renderer and the main entry, prefixed per extension by the host. */
 export const IPC = {
@@ -34,9 +34,3 @@ export interface AksStatus {
  * throw; `error` is a plain message without tokens, certificates or the nonce.
  */
 export type IpcResult<T = void> = { ok: true; value: T } | { ok: false; error: string };
-
-/** Arguments of the `setOverrides` channel. */
-export interface SetOverridesArgs {
-  clusterKey: string;
-  overrides: ClusterOverrides | undefined;
-}

@@ -18,13 +18,20 @@ pnpm build
 ```
 
 The build writes three bundles to `dist/`: `main.js`, `renderer.js` (with `renderer.css`) and
-`helper.js`, the plain-Node entry the kubeconfig exec plugin runs.
+`helper.mjs`, the plain-Node entry the kubeconfig exec plugin runs.
 
 ## Install in Freelens
 
 Open Extensions (`ctrl`+`shift`+`E` or `cmd`+`shift`+`E`), enter the path to this directory
 (the one with `package.json`) and press Install. Freelens runs the extension from `dist/` and
 lists it as unverified.
+
+## Settings
+
+Preferences has the client ID and the Azure accounts. The number of parallel credential calls
+of a refresh has no field there: it is the `concurrency` value of the extension's store
+(`aks-connector-store`), 4 by default. Freelens reads it at activation and clamps it to 1–16;
+anything that is not a number counts as 4.
 
 ## Development loop
 
