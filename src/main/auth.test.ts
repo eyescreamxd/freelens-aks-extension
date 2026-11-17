@@ -378,4 +378,46 @@ describe("AuthService", () => {
     await t.auth.signInTenant("acc1", "t7");
     expect(t.order.ids).toEqual(["acc1", "acc2"]);
   });
+
+  describe("a cache read that failed", () => {
+    const ids = async (t: ReturnType<typeof setup>): Promise<string[]> =>
+      (JSON.parse((await t.secrets.readMsalCache()) ?? "[]") as Array<{ homeAccountId: string }>).map(
+        (a) => a.homeAccountId,
+      );
+
+    it("is retried before Add account, so the intact accounts survive the write", async () => {
+      const t = setup({ fake: { nextAccounts: [msalAccount("C")] } });
+      await t.secrets.writeMsalCache(JSON.stringify([msalAccount("A"), msalAccount("B")]));
+      t.readSpy.mockRejectedValueOnce(new Error("keychain denied"));
+      expect(await t.auth.accounts()).toEqual([]);
+      await t.auth.addAccount();
+      expect(await ids(t)).toEqual(["A", "B", "C"]);
+    });
+
+    it("counts as empty when the retry fails too", async () => {
+      const t = setup({ fake: { nextAccounts: [msalAccount("C")] } });
+      await t.secrets.writeMsalCache(JSON.stringify([msalAccount("A"), msalAccount("B")]));
+      t.readSpy.mockRejectedValueOnce(new Error("keychain denied")).mockRejectedValueOnce(new Error("still denied"));
+      expect(await t.auth.accounts()).toEqual([]);
+      await t.auth.addAccount();
+      expect(await ids(t)).toEqual(["C"]);
+    });
+
+    it("is not repeated after a read that succeeded", async () => {
+      const t = setup({ fake: { nextAccounts: [msalAccount("C")] } });
+      await t.secrets.writeMsalCache(JSON.stringify([msalAccount("A")]));
+      await t.auth.accounts();
+      await t.auth.addAccount();
+      expect(t.readSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it("is retried before a tenant sign-in too", async () => {
+      const t = setup({ fake: { nextAccounts: [msalAccount("A")] } });
+      await t.secrets.writeMsalCache(JSON.stringify([msalAccount("A"), msalAccount("B")]));
+      t.readSpy.mockRejectedValueOnce(new Error("keychain denied"));
+      expect(await t.auth.accounts()).toEqual([]);
+      await t.auth.signInTenant("A", "t7");
+      expect(await ids(t)).toEqual(["A", "B"]);
+    });
+  });
 });

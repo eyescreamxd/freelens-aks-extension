@@ -77,6 +77,8 @@ function toAccountInfo(a: MsalAccount): AccountInfo {
 export class AuthService {
   private app?: PublicClientApplication;
   private loaded?: Promise<string | undefined>;
+  /** The last read of the persisted cache failed: memory is empty, the stored accounts may well be intact. */
+  private readFailed = false;
   private readonly now: () => Date;
 
   constructor(private readonly deps: AuthServiceDeps) {
@@ -91,7 +93,10 @@ export class AuthService {
         return;
       }
       // An unreadable cache counts as empty.
-      this.loaded = this.deps.secrets.readMsalCache().catch(() => undefined);
+      this.loaded = this.deps.secrets.readMsalCache().catch(() => {
+        this.readFailed = true;
+        return undefined;
+      });
       const serialized = await this.loaded;
       if (serialized === undefined) return;
       try {
@@ -101,7 +106,10 @@ export class AuthService {
       }
     },
     afterCacheAccess: async (ctx: TokenCacheContext) => {
-      if (ctx.cacheHasChanged) await this.deps.secrets.writeMsalCache(ctx.tokenCache.serialize());
+      if (!ctx.cacheHasChanged) return;
+      await this.deps.secrets.writeMsalCache(ctx.tokenCache.serialize());
+      // What is stored now equals memory, so there is nothing left to recover.
+      this.readFailed = false;
     },
   };
 
@@ -114,6 +122,17 @@ export class AuthService {
     };
     this.app = this.deps.createApp ? this.deps.createApp(cfg) : new PublicClientApplication(cfg);
     return this.app;
+  }
+
+  /**
+   * Before a sign-in writes the cache, reads it again if the last read failed. Memory is still empty then, so the
+   * read loses nothing, and the write that follows keeps the accounts already stored instead of replacing them. Only
+   * user-initiated sign-ins retry, never token requests, so a refused keychain prompt is not repeated in a loop.
+   */
+  private retryFailedRead(): void {
+    if (!this.readFailed) return;
+    this.readFailed = false;
+    this.loaded = undefined;
   }
 
   private async requireStorage(): Promise<void> {
@@ -144,6 +163,7 @@ export class AuthService {
 
   async addAccount(): Promise<AccountInfo> {
     await this.requireStorage();
+    this.retryFailedRead();
     const result = await this.getApp().acquireTokenInteractive({
       scopes: [ARM_SCOPE],
       openBrowser: this.deps.openBrowser,
@@ -164,6 +184,7 @@ export class AuthService {
 
   async signInTenant(accountId: string, tenantId: string): Promise<void> {
     await this.requireStorage();
+    this.retryFailedRead();
     const account = await this.findProfile(accountId);
     if (!account) throw new NeedsSignInError({ accountId, tenantId });
     const result = await this.getApp().acquireTokenInteractive({
