@@ -1,7 +1,7 @@
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LINUX_BACKENDS, SafeStorageCredentials, type SafeStorageLike } from "./safe-storage-credentials";
 
 const PREFIX = "enc:";
@@ -126,7 +126,7 @@ describe("SafeStorageCredentials", () => {
     expect(await c.get("k")).toBe("v");
   });
 
-  it("leaves no temp file and rethrows when a write fails", async () => {
+  it("rejects without leaking when encryption fails", async () => {
     let fail = false;
     const c = make(
       fakeSafeStorage({
@@ -143,6 +143,25 @@ describe("SafeStorageCredentials", () => {
     expect((err as Error).message).not.toContain("v2");
     expect((err as Error).message).not.toContain("boom-secret");
     expect(await fs.readdir(path.dirname(filePath))).toEqual(["credentials.json"]);
+  });
+
+  it("removes the temp file and rethrows a constant error when the rename fails", async () => {
+    const c = make();
+    await c.set("k", "v");
+    const before = await fs.readFile(filePath, "utf8");
+    const spy = vi.spyOn(fs, "rename").mockRejectedValueOnce(new Error("disk-secret-path"));
+    try {
+      const err = await c.set("k2", "v2").catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(Error);
+      expect((err as Error).message).toBe("Could not write the credentials file");
+      expect(spy).toHaveBeenCalledTimes(1);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await fs.readdir(path.dirname(filePath))).toEqual(["credentials.json"]);
+    expect(await fs.readFile(filePath, "utf8")).toBe(before);
+    await c.set("k3", "v3");
+    expect(await c.keys()).toEqual(["k", "k3"]);
   });
 
   describe("corrupt file", () => {
