@@ -100,6 +100,7 @@ src/renderer/context-menu.ts     пункты меню для source azure-aks
 - [ ] **Step 1:** Пройти навык `plugins/freelens/skills/create-extension` из репозитория Freelens (`C:\Users\Alex\Desktop\freelens\plugins\freelens\skills\create-extension\SKILL.md`). Каждый файл шаблона отнести к группе keep, adapt, remove или rewrite.
 - [ ] **Step 2:** Добавить режим `helper` в `vite.config.mjs`. Проверка: `pnpm install && pnpm build`. Ожидается, что в `dist/` есть `main.js`, `renderer.js` и `helper.js`.
 - [ ] **Step 3:** Запустить `pnpm type:check && pnpm test && pnpm biome:check && pnpm knip:check`. Всё должно быть зелёным. Удалённые примеры не должны оставлять мёртвых импортов.
+- [ ] **Step 3a:** В `.github/workflows/unit-tests.yaml` добавить матрицу `os: [macos-latest, windows-latest]` для `pnpm test`. Workflows шаблона, завязанные на Freelens-организацию (`claude*.yaml`, `release.yaml`, `npm-version.yaml`, `tag.yaml`), отнести к группе remove или adapt по навыку. Workflow `integration-tests.yaml` удалить вместе с примерами. Проверка: `pnpm dlx @action-validator/cli` или `actionlint`, если они доступны; иначе только `yamllint`.
 - [ ] **Step 4:** Установить плагин в Freelens из папки репозитория (Preferences → Extensions → путь к папке). Плагин должен активироваться без ошибок в логе main.
 - [ ] **Step 5:** Commit `chore: scaffold extension from freelens-example-extension`.
 
@@ -569,7 +570,9 @@ export function registerContextMenu(deps: MenuDeps): () => void;   // возвр
 
 ---
 
-### Task 12: Приёмка на реальном тенанте и документация
+### Task 12: Приёмка на реальном тенанте и документация (macOS)
+
+Задача выполняется на маке пользователя: там доступ к Azure и кластерам. Перед ней ветка запушена (только по отдельному разрешению пользователя), на маке выполнены `git clone`, `pnpm install` и `pnpm test` — зелёные, включая POSIX-тесты, которые на Windows пропускались. `<getExtensionFileFolder>` и `<userData>` на macOS лежат в `~/Library/Application Support/Freelens/…`; точный путь взять из лога плагина.
 
 **Files:**
 - Modify: `README.md` (установка из папки и tarball, вход, режимы, где лежат файлы, модель угроз — кратко, со ссылкой на спецификацию)
@@ -583,5 +586,5 @@ export function registerContextMenu(deps: MenuDeps): () => void;   // возвр
 - [ ] **Step 5a:** Добавить вторую учётку в другом тенанте. Кластеры обоих тенантов видны, метка `azure-account` верная. Выйти из второй учётки: её кластеры исчезли, кластеры первой подключаются без повторного входа (Review Focus 6).
 - [ ] **Step 6:** Выполнить «Sign out» у последней учётки. Кластеры пропали из каталога, файлы `kubeconfigs/` удалены, `Credentials` пусты (видно по `keys()` через лог отладки или по отсутствию повторного входа без браузера).
 - [ ] **Step 7:** Запустить `pnpm pack:dev` и установить tarball в чистый профиль Freelens. Повторить шаги 1 и 2.
-- [ ] **Step 8:** macOS, если есть машина: шаги 1–4. Значения хранятся в Keychain.
+- [ ] **Step 8:** Убедиться, что в Keychain есть запись Electron safe storage Freelens. На Windows-машине разработчика проверить без входа в Azure: плагин ставится из папки, self-test помощника проходит, вкладка Preferences показывает `Add account`.
 - [ ] **Step 9:** Commit `docs: usage and manual acceptance results`.

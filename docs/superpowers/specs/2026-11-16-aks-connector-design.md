@@ -297,7 +297,11 @@ freelens-k8s-proxy ──exec──► helper.js ──IPC──► HelperServer
   данных плагина и `~/.kube` на `client-key-data`, `token`, refresh token.
 - Ручная проверка на реальном тенанте: вход, список, подключение Entra-кластера,
   подключение admin-кластера, обновление, выход, повторный запуск Freelens.
-  Windows — основная платформа, macOS — по возможности.
+  *(решение пользователя)* Живая проверка — на **macOS** (там доступ к Azure и кластерам;
+  Keychain). Разработка и офлайн-тесты — на Windows (named pipe, DPAPI-путь `Credentials`);
+  на Windows живой вход в Azure не выполняется. CI гоняет `pnpm test` на `macos-latest` и
+  `windows-latest`, чтобы POSIX-ветки (права `0600`/`0700`, unix socket) и Windows-ветки
+  проверялись на каждом коммите.
 - Установка из папки (hot reload) и установка tarball.
 
 ## 8. Что оставлено исполнителю
