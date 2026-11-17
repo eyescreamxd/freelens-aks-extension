@@ -143,6 +143,38 @@ describe("CredentialBroker rejections", () => {
     expect(s.listAdminCredential).not.toHaveBeenCalled();
   });
 
+  it("no endpoint info at all, or an empty one, skips ARM", async () => {
+    for (const info of [undefined, { endpoints: {} }]) {
+      const s = setup({ c: { aadManaged: false } });
+      const broker = new CredentialBroker({
+        auth: { getToken: s.getToken },
+        armFor: s.armFor,
+        secrets: { getAdmin: vi.fn(), setAdmin: vi.fn(), deleteAdmin: vi.fn() },
+        getCluster: () => cluster({ aadManaged: false }),
+        getOverrides: () => undefined,
+        getInfo: () => info,
+        onNeedsSignIn: vi.fn(),
+      });
+      await expect(broker.resolve("k1")).rejects.toThrow("No access to this cluster's configuration");
+      expect(s.listAdminCredential).not.toHaveBeenCalled();
+      expect(s.getToken).not.toHaveBeenCalled();
+    }
+  });
+
+  it("no API server address for an admin fetch", async () => {
+    const s = setup({ c: { aadManaged: false, fqdn: undefined, privateFqdn: undefined } });
+    await expect(s.broker.resolve("k1")).rejects.toThrow("Cluster has no reachable API server address");
+    expect(s.listAdminCredential).not.toHaveBeenCalled();
+  });
+
+  it("passes an entra token error that is not a sign-in request through unchanged", async () => {
+    const s = setup();
+    const boom = new Error("AADSTS50000: service unavailable");
+    s.getToken.mockRejectedValueOnce(boom);
+    await expect(s.broker.resolve("k1")).rejects.toBe(boom);
+    expect(s.onNeedsSignIn).not.toHaveBeenCalled();
+  });
+
   it("no supported mode", async () => {
     const s = setup({ c: { aadManaged: false, localAccountsDisabled: true } });
     await expect(s.broker.resolve("k1")).rejects.toThrow("Cluster cannot be connected: no supported sign-in mode");
@@ -180,6 +212,23 @@ describe("CredentialBroker admin", () => {
     expect(s.listAdminCredential).toHaveBeenCalledTimes(1);
     expect(status.clientKeyData).toBe(KEY_PEM);
     expect(s.store.get("k1")?.clientKeyData).toBe(KEY_PEM);
+  });
+
+  it("keeps a cached cert expiring in 61 minutes and refetches one expiring in 59", async () => {
+    const keep = setup({ ...admin, now: new Date(VALID_TO.getTime() - 61 * 60_000) });
+    keep.store.set("k1", { clientCertificateData: CERT_PEM, clientKeyData: "cached" });
+    expect((await keep.broker.resolve("k1")).clientKeyData).toBe("cached");
+    expect(keep.listAdminCredential).not.toHaveBeenCalled();
+
+    const refetch = setup({ ...admin, now: new Date(VALID_TO.getTime() - 59 * 60_000) });
+    refetch.store.set("k1", { clientCertificateData: CERT_PEM, clientKeyData: "cached" });
+    expect((await refetch.broker.resolve("k1")).clientKeyData).toBe(KEY_PEM);
+    expect(refetch.listAdminCredential).toHaveBeenCalledTimes(1);
+    expect(refetch.store.get("k1")).toEqual({
+      clientCertificateData: CERT_PEM,
+      clientKeyData: KEY_PEM,
+      token: "adm-tok",
+    });
   });
 
   it("refetches when the cached cert is expired", async () => {
