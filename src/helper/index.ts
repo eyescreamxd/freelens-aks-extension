@@ -31,7 +31,8 @@ export interface HelperIo {
 const CONNECT_DEADLINE_MS = 30_000;
 const RETRY_MS = 500;
 const RESPONSE_TIMEOUT_MS = 60_000;
-const RETRYABLE = new Set(["ENOENT", "ECONNREFUSED", "EPIPE"]);
+/** Consulted only before any byte arrived: nothing secret has been sent then, so trying again is safe. */
+const RETRYABLE = new Set(["ENOENT", "ECONNREFUSED", "EPIPE", "ECONNRESET"]);
 const MAX_ERROR = 300;
 
 /** Printed whenever the peer has not proved that it knows the cluster key: nothing it sent is shown. */
@@ -145,6 +146,8 @@ function exchange(io: HelperIo, endpoint: string, clusterKey: string, k: string)
       finish({ kind: "failed", message: verified ? "Freelens AKS connector connection failed" : UNVERIFIED });
     });
     socket.on("close", () => {
+      // Closed before sending anything: a busy or restarting server, not a peer that failed to prove itself.
+      if (!verified && !received) return finish({ kind: "retry" });
       if (!verified) return finish({ kind: "failed", message: UNVERIFIED });
       const response = parseReply(buffer.toString("utf8"));
       finish(response === undefined ? { kind: "failed", message: INVALID_RESPONSE } : { kind: "response", response });

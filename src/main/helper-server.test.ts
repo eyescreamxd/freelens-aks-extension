@@ -285,8 +285,8 @@ describe("HelperServer", () => {
     expect(closed).toMatch(/^\{"sc":/);
   });
 
-  it("serves no more connections at once than its cap", async () => {
-    const { server, endpoint } = makeServer({ maxConnections: 1, handshakeMs: 2000 });
+  it("serves no more unproven connections at once than its cap", async () => {
+    const { server, endpoint } = makeServer({ maxPending: 1, handshakeMs: 2000 });
     await server.start();
     const holder = net.connect(endpoint);
     holder.on("error", () => undefined);
@@ -298,6 +298,29 @@ describe("HelperServer", () => {
     } finally {
       holder.destroy();
     }
+  });
+
+  it("does not count a proven connection waiting for its answer against the cap", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    let calls = 0;
+    const resolve = vi.fn(async () => {
+      const n = ++calls;
+      if (n === 1) await gate;
+      return { token: `t${n}` };
+    });
+    const { server, endpoint } = makeServer({ maxPending: 1, resolve });
+    await server.start();
+    const first = call(endpoint);
+    while (resolve.mock.calls.length === 0) await new Promise((r) => setTimeout(r, 5));
+    try {
+      expect(await call(endpoint)).toEqual({ ok: true, status: { token: "t2" } });
+    } finally {
+      release();
+    }
+    expect(await first).toEqual({ ok: true, status: { token: "t1" } });
   });
 
   it.skipIf(!posix)("does not leave a server listening when stop races the watchdog", async () => {

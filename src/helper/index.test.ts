@@ -133,12 +133,37 @@ describe("runHelper", () => {
       expect(f.out).toEqual([]);
     });
 
-    it("rejects a peer that closes without a challenge", async () => {
+    it("rejects a peer that sends bytes but no valid challenge before closing", async () => {
+      const f = fakeIo((_n, s) => {
+        s.onLine = () => {
+          s.push("partial");
+          s.push(null);
+        };
+      });
+      expect(await runHelper(ARGS, ENV, f.io)).toBe(1);
+      expect(f.err.join("")).toBe(`${UNVERIFIED}\n`);
+    });
+  });
+
+  describe("a server that closes or resets before sending anything (busy, restarting)", () => {
+    it("retries, and gets the credential on the next attempt", async () => {
+      const f = fakeIo((n, s) => {
+        if (n === 1) s.onLine = () => s.push(null);
+        else if (n === 2) failWith(s, "ECONNRESET");
+        else serve(s, { ok: true, status: { token: "abc" } });
+      });
+      expect(await runHelper(ARGS, ENV, f.io)).toBe(0);
+      expect(JSON.parse(f.out.join("")).status).toEqual({ token: "abc" });
+      expect(f.err).toEqual([]);
+    });
+
+    it("gives up with the not-running message after the deadline", async () => {
       const f = fakeIo((_n, s) => {
         s.onLine = () => s.push(null);
       });
       expect(await runHelper(ARGS, ENV, f.io)).toBe(1);
-      expect(f.err.join("")).toBe(`${UNVERIFIED}\n`);
+      expect(f.err.join("")).toContain("Freelens AKS connector is not running");
+      expect(f.out).toEqual([]);
     });
   });
 

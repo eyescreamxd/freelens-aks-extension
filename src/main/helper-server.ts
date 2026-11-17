@@ -22,8 +22,11 @@ const REQUEST_IDLE_MS = 10_000;
 const HANDSHAKE_DEADLINE_MS = 10_000;
 // Below the helper's 60 s response timeout, so the helper gets an answer instead of timing out.
 const REQUEST_DEADLINE_MS = 55_000;
-/** kubectl runs one helper per request burst; a handful in parallel is plenty. */
-const MAX_CONNECTIONS = 16;
+/**
+ * Connections that have not proved themselves yet, served at once; more are closed at once and the helper retries.
+ * Proven connections waiting for their answer do not count.
+ */
+const MAX_PENDING = 16;
 const MIN_NONCE_LENGTH = 32;
 
 /** The answer to a request of the first protocol, which sent the nonce itself. */
@@ -66,8 +69,8 @@ export interface HelperServerDeps {
   handshakeMs?: number;
   /** Overall time allowed for answering one request once the helper proved itself. Default 55 s. */
   deadlineMs?: number;
-  /** Connections served at once; more are refused by the operating system's listener. Default 16. */
-  maxConnections?: number;
+  /** Unproven connections served at once; more are closed and the helper retries. Default 16. */
+  maxPending?: number;
   /** Called when the watchdog cannot listen again; the next tick retries. */
   onError?: (error: unknown) => void;
   /** Called when the watchdog listened again, after a vanished socket file or an earlier failure. */
@@ -126,6 +129,8 @@ export class HelperServer {
   private stopped = false;
   private check: Promise<void> | undefined;
   private readonly sockets = new Set<net.Socket>();
+  /** Connections still in the handshake. */
+  private pending = 0;
 
   constructor(private readonly deps: HelperServerDeps) {}
 
@@ -177,7 +182,6 @@ export class HelperServer {
   private async listen(): Promise<void> {
     await this.removeStaleSocket();
     const server = net.createServer((socket) => this.handle(socket));
-    server.maxConnections = this.deps.maxConnections ?? MAX_CONNECTIONS;
     await new Promise<void>((resolve, reject) => {
       server.once("error", (error: NodeJS.ErrnoException) => {
         reject(error.code === "EADDRINUSE" ? new EndpointInUseError() : error);
@@ -249,8 +253,22 @@ export class HelperServer {
   }
 
   private handle(socket: net.Socket): void {
+    if (this.pending >= (this.deps.maxPending ?? MAX_PENDING)) {
+      socket.destroy();
+      return;
+    }
+    this.pending++;
+    let counted = true;
+    const leaveHandshake = () => {
+      if (!counted) return;
+      counted = false;
+      this.pending--;
+    };
     this.sockets.add(socket);
-    socket.once("close", () => this.sockets.delete(socket));
+    socket.once("close", () => {
+      this.sockets.delete(socket);
+      leaveHandshake();
+    });
     let buffer = Buffer.alloc(0);
     let step: "hello" | "proof" | "answering" | "done" = "hello";
     let expected: { clusterKey: string; clientProof: string } | undefined;
@@ -261,6 +279,7 @@ export class HelperServer {
     const reply = (response: HelperResponse) => {
       if (step === "done") return;
       step = "done";
+      leaveHandshake();
       clearTimeout(handshake);
       socket.end(`${JSON.stringify(response)}\n`);
       // A client that never closes its side must not hold the connection forever.
@@ -299,6 +318,7 @@ export class HelperServer {
         return reply({ ok: false, error: "unauthorized" });
       }
       step = "answering";
+      leaveHandshake();
       clearTimeout(handshake);
       // The helper proved itself: the idle timer must not cut a slow resolver short.
       socket.setTimeout(0);
