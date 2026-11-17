@@ -164,6 +164,49 @@ describe("SafeStorageCredentials", () => {
     expect(await c.keys()).toEqual(["k", "k3"]);
   });
 
+  it("stores a key named __proto__ as a plain key", async () => {
+    const c = make();
+    await c.set("__proto__", "v");
+    expect(await c.keys()).toEqual(["__proto__"]);
+    expect(await make().get("__proto__")).toBe("v");
+    await c.delete("__proto__");
+    expect(await c.keys()).toEqual([]);
+  });
+
+  it("creates no directory or file when storage is unavailable", async () => {
+    const c = make(fakeSafeStorage({ isEncryptionAvailable: () => false }));
+    await expect(c.set("k", "v")).rejects.toThrow();
+    await expect(fs.stat(path.dirname(filePath))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("flushes the new file to disk before renaming it into place", async () => {
+    const c = make();
+    const order: string[] = [];
+    const open = fs.open.bind(fs);
+    const openSpy = vi.spyOn(fs, "open").mockImplementation(async (...args: Parameters<typeof fs.open>) => {
+      const handle = await open(...args);
+      const sync = handle.sync.bind(handle);
+      handle.sync = async () => {
+        order.push("sync");
+        return sync();
+      };
+      return handle;
+    });
+    const rename = fs.rename.bind(fs);
+    const renameSpy = vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
+      order.push("rename");
+      return rename(from, to);
+    });
+    try {
+      await c.set("k", "v");
+    } finally {
+      openSpy.mockRestore();
+      renameSpy.mockRestore();
+    }
+    expect(order).toEqual(["sync", "rename"]);
+    expect(await c.get("k")).toBe("v");
+  });
+
   describe("unreadable file", () => {
     const NOW = new Date("2026-11-17T10:20:30.456Z");
     const ASIDE = "credentials.json.unreadable-20261117T102030456Z";

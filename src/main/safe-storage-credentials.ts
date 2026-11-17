@@ -23,6 +23,9 @@ const UNREADABLE = "Credentials file is unreadable";
 
 type Values = Record<string, string>;
 
+/** No prototype, so a key such as `__proto__` is an ordinary entry. */
+const emptyValues = (): Values => Object.create(null) as Values;
+
 export interface SafeStorageCredentialsDeps {
   safeStorage: SafeStorageLike;
   filePath: string;
@@ -128,13 +131,13 @@ export class SafeStorageCredentials implements CredentialsLike {
     try {
       text = await fs.readFile(this.deps.filePath, "utf8");
     } catch (error) {
-      if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return {};
+      if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return emptyValues();
       throw new Error(UNREADABLE);
     }
     const values = parseFile(text);
     if (values !== undefined) return values;
     await this.moveAside();
-    return {};
+    return emptyValues();
   }
 
   /** Renames the file to `<file>.unreadable-<timestamp>` (0600) for inspection; the store starts empty. */
@@ -157,7 +160,14 @@ export class SafeStorageCredentials implements CredentialsLike {
     const temp = path.join(dir, `.credentials.${randomBytes(8).toString("hex")}.tmp`);
     await fs.mkdir(dir, { recursive: true, mode: 0o700 });
     try {
-      await fs.writeFile(temp, JSON.stringify({ version: FILE_VERSION, values }), { mode: 0o600, flag: "wx" });
+      const handle = await fs.open(temp, "wx", 0o600);
+      try {
+        await handle.writeFile(JSON.stringify({ version: FILE_VERSION, values }));
+        // On disk before the rename, so a power loss cannot leave a renamed but empty file.
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
       await fs.rename(temp, filePath);
     } catch {
       await fs.rm(temp, { force: true }).catch(() => undefined);
@@ -181,7 +191,9 @@ function parseFile(text: string): Values | undefined {
   }
   const entries = Object.entries(values);
   if (entries.some(([k, v]) => !KEY_PATTERN.test(k) || typeof v !== "string")) return undefined;
-  return Object.fromEntries(entries) as Values;
+  const out = emptyValues();
+  for (const [k, v] of entries) out[k] = v as string;
+  return out;
 }
 
 function assertKey(key: unknown): void {
