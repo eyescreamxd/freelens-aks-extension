@@ -27,6 +27,16 @@ lint:
         - cjs
         - mjs
   definitions:
+    # actionlint reads .github/actionlint.yaml (the runner labels it does not
+    # know yet) only from a checkout with .git, and Trunk may lint a sandbox
+    # copy without one. The plugin copies the file into the sandbox
+    # (direct_configs); passing it explicitly makes actionlint use it there.
+    - name: actionlint
+      commands:
+        - name: lint
+          output: actionlint
+          run: actionlint -config-file .github/actionlint.yaml -format "{{json .}}" ${target}
+          success_codes: [0, 1]
     # shfmt ignores .editorconfig when it is given any formatting flag, and
     # the plugin passes `-s`, so it would indent with tabs regardless of
     # indent_style. Run it without flags; `simplify = true` in .editorconfig
