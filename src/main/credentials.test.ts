@@ -136,13 +136,22 @@ describe("resolveCredentials", () => {
       expect(await fs.readdir(folder)).toEqual(["credentials.json"]);
     });
 
-    it("does not touch an unavailable host store", async () => {
-      await fs.writeFile(path.join(folder, "credentials.json"), "enc");
-      const { store } = hostWith({}, false);
-      store.keys = async () => {
-        throw new Error("unavailable");
-      };
+    it("keeps the fallback files while the host store is unavailable, and clears it once it is available", async () => {
+      const files = [
+        "credentials.json",
+        "credentials.json.unreadable-20261117T102030456Z",
+        ".credentials.0123456789abcdef.tmp",
+      ];
+      for (const name of files) await fs.writeFile(path.join(folder, name), "enc");
+      const { store, data } = hostWith({ "msal.cache.0": "stale" }, false);
+      const deleteSpy = vi.spyOn(store, "delete");
       expect((await resolveWith(store)).source).toBe("host");
+      expect((await fs.readdir(folder)).sort()).toEqual([...files].sort());
+      expect(deleteSpy).not.toHaveBeenCalled();
+
+      store.isAvailable = async () => true;
+      await resolveWith(store);
+      expect(data.size).toBe(0);
       expect(await fs.readdir(folder)).toEqual([]);
     });
   });

@@ -32,6 +32,9 @@ export async function resolveCredentials(deps: {
   if (typeof host?.forExtension === "function") {
     const credentials = host.forExtension(deps.extension);
     if (await hasFallbackFiles(filePath)) {
+      // The fallback files mark that the host store has not been cleared since the fallback was in use. While the
+      // host store cannot be reached they stay (unused, since the source is the host) so the next start clears it.
+      if (!(await isAvailable(credentials))) return { credentials, source: "host" };
       // The fallback store was in use since the host store was last used (a host without Credentials in between):
       // whatever the host store still holds is from before then, and a sign-out since may have meant to remove it.
       await clearStore(credentials);
@@ -67,10 +70,17 @@ async function hasFallbackFiles(filePath: string): Promise<boolean> {
   }
 }
 
-/** Deletes every key of an available store; an unavailable one holds nothing. Fails with a fixed message. */
+async function isAvailable(credentials: CredentialsLike): Promise<boolean> {
+  try {
+    return await credentials.isAvailable();
+  } catch {
+    return false;
+  }
+}
+
+/** Deletes every key of the store, which the caller found available. Fails with a fixed message. */
 async function clearStore(credentials: CredentialsLike): Promise<void> {
   try {
-    if (!(await credentials.isAvailable())) return;
     for (const key of await credentials.keys()) await credentials.delete(key);
   } catch {
     throw new Error("Could not clear the host credential store");
