@@ -70,7 +70,7 @@
 
 ## Структура файлов
 
-```
+```text
 src/common/model.ts              типы AksCluster/Overrides, выбор режима и сервера (чисто, общий)
 src/common/ipc.ts                имена IPC-каналов и типы сообщений main↔renderer
 src/common/store.ts              AksStore (ExtensionStore): clientId, concurrency, overrides, clusterInfo, endpoint
@@ -131,18 +131,33 @@ src/renderer/context-menu.ts     пункты меню для source azure-aks
 export type AuthMode = "entra" | "admin";
 export type ServerKind = "public" | "private";
 export interface AksCluster {
-  key: string; resourceId: string; name: string;
-  tenantId: string; tenantName: string; subscriptionId: string; subscriptionName: string;
-  resourceGroup: string; location: string; kubernetesVersion: string;
+  key: string;
+  resourceId: string;
+  name: string;
+  tenantId: string;
+  tenantName: string;
+  subscriptionId: string;
+  subscriptionName: string;
+  resourceGroup: string;
+  location: string;
+  kubernetesVersion: string;
   powerState: "Running" | "Stopped" | "Unknown";
-  aadManaged: boolean; aadLegacy: boolean; azureRbac: boolean;
-  localAccountsDisabled: boolean; privateCluster: boolean;
-  fqdn?: string; privateFqdn?: string;
-  accountIds: string[];          // homeAccountId учёток, которые видят кластер, в порядке входа
+  aadManaged: boolean;
+  aadLegacy: boolean;
+  azureRbac: boolean;
+  localAccountsDisabled: boolean;
+  privateCluster: boolean;
+  fqdn?: string;
+  privateFqdn?: string;
+  accountIds: string[]; // homeAccountId учёток, которые видят кластер, в порядке входа
 }
-export interface ClusterOverrides { mode?: AuthMode; server?: ServerKind; accountId?: string }
+export interface ClusterOverrides {
+  mode?: AuthMode;
+  server?: ServerKind;
+  accountId?: string;
+}
 export function selectAccount(c: AksCluster, o?: ClusterOverrides): string | undefined;
-export function availableModes(c: AksCluster): AuthMode[];            // порядок: entra, admin
+export function availableModes(c: AksCluster): AuthMode[]; // порядок: entra, admin
 export function selectAuthMode(c: AksCluster, o?: ClusterOverrides): AuthMode | undefined; // undefined = unavailable
 export function selectServerKind(c: AksCluster, o?: ClusterOverrides): ServerKind | undefined;
 export function authLabel(c: AksCluster, o?: ClusterOverrides): "entra" | "entra-azure-rbac" | "admin" | "unavailable";
@@ -174,20 +189,42 @@ export function authLabel(c: AksCluster, o?: ClusterOverrides): "entra" | "entra
 
 ```ts
 export type Fetch = typeof globalThis.fetch;
-export type GetArmToken = (tenantId: string | undefined) => Promise<string>;  // уже привязан к одной учётке; ArmClient создаётся на учётку
-export interface ArmTenant { tenantId: string; displayName: string }
-export interface ArmSubscription { subscriptionId: string; displayName: string; tenantId: string; state: string }
-export interface ArmManagedCluster { id: string; name: string; location: string; properties: Record<string, unknown> }
-export class ArmError extends Error { status: number; code?: string }
+export type GetArmToken = (tenantId: string | undefined) => Promise<string>; // уже привязан к одной учётке; ArmClient создаётся на учётку
+export interface ArmTenant {
+  tenantId: string;
+  displayName: string;
+}
+export interface ArmSubscription {
+  subscriptionId: string;
+  displayName: string;
+  tenantId: string;
+  state: string;
+}
+export interface ArmManagedCluster {
+  id: string;
+  name: string;
+  location: string;
+  properties: Record<string, unknown>;
+}
+export class ArmError extends Error {
+  status: number;
+  code?: string;
+}
 export class ArmClient {
   constructor(deps: { fetch: Fetch; getToken: GetArmToken; sleep?: (ms: number) => Promise<void>; timeoutMs?: number });
   listTenants(): Promise<ArmTenant[]>;
   listSubscriptions(tenantId: string): Promise<ArmSubscription[]>;
   listManagedClusters(tenantId: string, subscriptionId: string): Promise<ArmManagedCluster[]>;
-  listUserCredential(tenantId: string, resourceId: string, server: ServerKind): Promise<string>;  // base64 kubeconfig
+  listUserCredential(tenantId: string, resourceId: string, server: ServerKind): Promise<string>; // base64 kubeconfig
   listAdminCredential(tenantId: string, resourceId: string, server: ServerKind): Promise<string>;
 }
-export function toAksCluster(t: ArmTenant, s: ArmSubscription, m: ArmManagedCluster, key: string, accountId: string): AksCluster; // accountIds: [accountId]
+export function toAksCluster(
+  t: ArmTenant,
+  s: ArmSubscription,
+  m: ArmManagedCluster,
+  key: string,
+  accountId: string,
+): AksCluster; // accountIds: [accountId]
 ```
 
 - [ ] **Step 1: Написать падающие тесты** на фейковом `fetch`, который записывает запросы:
@@ -216,16 +253,28 @@ export function toAksCluster(t: ArmTenant, s: ArmSubscription, m: ArmManagedClus
 - Produces:
 
 ```ts
-export interface ClusterEndpoint { server: string; certificateAuthorityData: string }   // base64 CA
-export interface AdminSecret { clientCertificateData?: string; clientKeyData?: string; token?: string } // PEM, не base64
+export interface ClusterEndpoint {
+  server: string;
+  certificateAuthorityData: string;
+} // base64 CA
+export interface AdminSecret {
+  clientCertificateData?: string;
+  clientKeyData?: string;
+  token?: string;
+} // PEM, не base64
 export function parseAksKubeconfig(base64: string): { endpoint: ClusterEndpoint; secret: AdminSecret };
-export interface ExecTarget { execPath: string; helperPath: string; endpoint: string; nonce: string }
+export interface ExecTarget {
+  execPath: string;
+  helperPath: string;
+  endpoint: string;
+  nonce: string;
+}
 export function buildExecKubeconfig(name: string, clusterKey: string, ep: ClusterEndpoint, t: ExecTarget): string;
 export class KubeconfigWriter {
-  constructor(rootDir: string);                       // <extensionFolder>/kubeconfigs
+  constructor(rootDir: string); // <extensionFolder>/kubeconfigs
   pathFor(tenantId: string, clusterKey: string): string;
   write(tenantId: string, clusterKey: string, content: string): Promise<{ path: string; changed: boolean }>;
-  remove(tenantId: string, clusterKey: string): Promise<void>;   // отсутствие файла — не ошибка
+  remove(tenantId: string, clusterKey: string): Promise<void>; // отсутствие файла — не ошибка
   listKeys(): Promise<Array<{ tenantId: string; clusterKey: string }>>;
 }
 ```
@@ -253,18 +302,18 @@ export class KubeconfigWriter {
 - Produces:
 
 ```ts
-export const CHUNK_BYTES = 60_000;  // байт UTF-8, резать по границе символа (не разрывать суррогатную пару)
+export const CHUNK_BYTES = 60_000; // байт UTF-8, резать по границе символа (не разрывать суррогатную пару)
 export class SecretStore {
-  constructor(creds: Pick<Common.ExtensionCredentials, "isAvailable"|"get"|"set"|"delete"|"keys">);
+  constructor(creds: Pick<Common.ExtensionCredentials, "isAvailable" | "get" | "set" | "delete" | "keys">);
   isAvailable(): Promise<boolean>;
   readMsalCache(): Promise<string | undefined>;
-  writeMsalCache(serialized: string): Promise<void>;           // msal.cache.count + msal.cache.<i>, хвост старых чанков удаляется
+  writeMsalCache(serialized: string): Promise<void>; // msal.cache.count + msal.cache.<i>, хвост старых чанков удаляется
   getAdmin(clusterKey: string): Promise<AdminSecret | undefined>;
   setAdmin(clusterKey: string, s: AdminSecret): Promise<void>;
   deleteAdmin(clusterKey: string): Promise<void>;
-  getOrCreateNonce(): Promise<string>;                         // helper.nonce, 32 байта hex
+  getOrCreateNonce(): Promise<string>; // helper.nonce, 32 байта hex
   rotateNonce(): Promise<string>;
-  clearAll(): Promise<void>;                                   // все ключи плагина
+  clearAll(): Promise<void>; // все ключи плагина
 }
 ```
 
@@ -295,8 +344,16 @@ export class SecretStore {
 
 ```ts
 // protocol.ts — без импортов хоста
-export interface HelperRequest { nonce: string; clusterKey: string }
-export interface ExecCredentialStatus { token?: string; clientCertificateData?: string; clientKeyData?: string; expirationTimestamp?: string }
+export interface HelperRequest {
+  nonce: string;
+  clusterKey: string;
+}
+export interface ExecCredentialStatus {
+  token?: string;
+  clientCertificateData?: string;
+  clientKeyData?: string;
+  expirationTimestamp?: string;
+}
 export type HelperResponse = { ok: true; status: ExecCredentialStatus } | { ok: false; error: string };
 export function execCredential(status: ExecCredentialStatus): object; // { apiVersion:"client.authentication.k8s.io/v1", kind:"ExecCredential", status }
 // Один запрос = одна строка JSON + "\n", один ответ = одна строка JSON + "\n".
@@ -304,19 +361,32 @@ export function execCredential(status: ExecCredentialStatus): object; // { apiVe
 // helper-server.ts
 export type Resolve = (clusterKey: string) => Promise<ExecCredentialStatus>;
 export function endpointPath(platform: NodeJS.Platform, base: string, endpointId: string): string; // бросает, если > 100 байт на POSIX
-export function prepareEndpointDir(path: string, uid: number): Promise<"ok" | "unsafe">;           // mkdir 0700 + lstat-проверки
+export function prepareEndpointDir(path: string, uid: number): Promise<"ok" | "unsafe">; // mkdir 0700 + lstat-проверки
 export class EndpointInUseError extends Error {}
 export class HelperServer {
-  constructor(deps: { endpoint: string; getNonce: () => string; resolve: Resolve; isKnown: (key: string) => boolean;
-                      watchdogMs?: number /* 300_000 */ });
-  start(): Promise<void>;   // на POSIX удаляет устаревший socket-файл перед listen; EADDRINUSE → EndpointInUseError
-  stop(): Promise<void>;    // останавливает и watchdog
+  constructor(deps: {
+    endpoint: string;
+    getNonce: () => string;
+    resolve: Resolve;
+    isKnown: (key: string) => boolean;
+    watchdogMs?: number /* 300_000 */;
+  });
+  start(): Promise<void>; // на POSIX удаляет устаревший socket-файл перед listen; EADDRINUSE → EndpointInUseError
+  stop(): Promise<void>; // останавливает и watchdog
 }
 
 // helper/index.ts
-export async function runHelper(argv: string[], env: Record<string, string | undefined>,
-  io: { connect: (endpoint: string) => import("node:net").Socket; stdout: (s: string) => void; stderr: (s: string) => void;
-        sleep: (ms: number) => Promise<void>; now: () => number }): Promise<number>; // код выхода
+export async function runHelper(
+  argv: string[],
+  env: Record<string, string | undefined>,
+  io: {
+    connect: (endpoint: string) => import("node:net").Socket;
+    stdout: (s: string) => void;
+    stderr: (s: string) => void;
+    sleep: (ms: number) => Promise<void>;
+    now: () => number;
+  },
+): Promise<number>; // код выхода
 ```
 
 - [ ] **Step 1: Написать падающие тесты** для `HelperServer` на настоящем `net`-сервере. Endpoint: на POSIX — socket во временном каталоге, на win32 — `\\.\pipe\freelens-aks-test-<random>`.
@@ -355,18 +425,33 @@ export async function runHelper(argv: string[], env: Record<string, string | und
 export const AZURE_CLI_CLIENT_ID = "04b07795-8ddb-461a-bbee-02f9e1bf7b46";
 export const ARM_SCOPE = "https://management.azure.com/.default";
 export const AKS_SCOPE = "6dae42f8-4368-4678-94ff-3960e28e3630/.default";
-export class NeedsSignInError extends Error { accountId?: string; tenantId?: string }
-export interface AccessToken { token: string; expiresOn: Date }
-export interface AccountInfo { accountId: string; username: string; homeTenantId: string } // accountId = homeAccountId
+export class NeedsSignInError extends Error {
+  accountId?: string;
+  tenantId?: string;
+}
+export interface AccessToken {
+  token: string;
+  expiresOn: Date;
+}
+export interface AccountInfo {
+  accountId: string;
+  username: string;
+  homeTenantId: string;
+} // accountId = homeAccountId
 export class AuthService {
-  constructor(deps: { clientId: string; secrets: SecretStore; openBrowser: (url: string) => Promise<void>;
-                      getOrder: () => string[]; setOrder: (ids: string[]) => void;   // порядок входа, хранится в AksStore
-                      createApp?: (cfg: import("@azure/msal-node").Configuration) => import("@azure/msal-node").PublicClientApplication });
-  addAccount(): Promise<AccountInfo>;                                   // interactive, prompt select_account, loopback
-  signInTenant(accountId: string, tenantId: string): Promise<void>;     // interactive, loginHint = username учётки
-  accounts(): Promise<AccountInfo[]>;                                   // в порядке входа
+  constructor(deps: {
+    clientId: string;
+    secrets: SecretStore;
+    openBrowser: (url: string) => Promise<void>;
+    getOrder: () => string[];
+    setOrder: (ids: string[]) => void; // порядок входа, хранится в AksStore
+    createApp?: (cfg: import("@azure/msal-node").Configuration) => import("@azure/msal-node").PublicClientApplication;
+  });
+  addAccount(): Promise<AccountInfo>; // interactive, prompt select_account, loopback
+  signInTenant(accountId: string, tenantId: string): Promise<void>; // interactive, loginHint = username учётки
+  accounts(): Promise<AccountInfo[]>; // в порядке входа
   getToken(scope: string, accountId: string, tenantId?: string): Promise<AccessToken>; // silent; interaction_required → NeedsSignInError
-  signOut(accountId: string): Promise<{ last: boolean }>;               // removeAccount; last → secrets.clearAll()
+  signOut(accountId: string): Promise<{ last: boolean }>; // removeAccount; last → secrets.clearAll()
 }
 ```
 
@@ -401,10 +486,14 @@ export class AuthService {
 
 ```ts
 export class CredentialBroker {
-  constructor(deps: { auth: Pick<AuthService,"getToken">; armFor: (accountId: string) => Pick<ArmClient,"listAdminCredential">;
-                      secrets: SecretStore;
-                      getCluster: (key: string) => AksCluster | undefined; getOverrides: (key: string) => ClusterOverrides | undefined;
-                      onNeedsSignIn: (accountId: string, tenantId?: string) => void });
+  constructor(deps: {
+    auth: Pick<AuthService, "getToken">;
+    armFor: (accountId: string) => Pick<ArmClient, "listAdminCredential">;
+    secrets: SecretStore;
+    getCluster: (key: string) => AksCluster | undefined;
+    getOverrides: (key: string) => ClusterOverrides | undefined;
+    onNeedsSignIn: (accountId: string, tenantId?: string) => void;
+  });
   resolve(clusterKey: string): Promise<ExecCredentialStatus>;
   resetAdmin(clusterKey: string): Promise<void>;
 }
@@ -442,40 +531,57 @@ export class CredentialBroker {
 ```ts
 // store.ts
 export interface AksStoreModel {
-  clientId: string; concurrency: number;
-  accountOrder: string[];                                   // homeAccountId в порядке входа (не секрет, в Credentials не кладётся)
-  endpointId?: string;                                      // 16 hex, общий для win32 и POSIX 
-  clusters: Record<string, AksCluster>;                     // последний список, пишется после каждого refresh
+  clientId: string;
+  concurrency: number;
+  accountOrder: string[]; // homeAccountId в порядке входа (не секрет, в Credentials не кладётся)
+  endpointId?: string; // 16 hex, общий для win32 и POSIX
+  clusters: Record<string, AksCluster>; // последний список, пишется после каждого refresh
   overrides: Record<string, ClusterOverrides>;
   clusterInfo: Record<string, { endpoints: Partial<Record<ServerKind, ClusterEndpoint>>; error?: string }>;
   lastRefresh?: string;
 }
-export class AksStore extends Common.Store.ExtensionStore<AksStoreModel> { /* observable поля + fromStore/toJSON, как в шаблоне */ }
+export class AksStore extends Common.Store.ExtensionStore<AksStoreModel> {
+  /* observable поля + fromStore/toJSON, как в шаблоне */
+}
 
 // discovery.ts
-export interface TenantStatus { tenantId: string; displayName: string; state: "ok" | "needs-sign-in" | "error"; error?: string }
+export interface TenantStatus {
+  tenantId: string;
+  displayName: string;
+  state: "ok" | "needs-sign-in" | "error";
+  error?: string;
+}
 export interface DiscoveryResult {
-  clusters: AksCluster[];                                                 // слиты по key, accountIds — объединение в порядке входа
+  clusters: AksCluster[]; // слиты по key, accountIds — объединение в порядке входа
   accounts: Array<{ accountId: string; username: string; tenants: TenantStatus[] }>;
 }
 export class DiscoveryService {
-  constructor(deps: { accounts: () => Promise<AccountInfo[]>; armFor: (accountId: string) => ArmClient;
-                      clusterKey: (resourceId: string) => string; concurrency: number;
-                      getInfo: (key: string) => AksStoreModel["clusterInfo"][string] | undefined;
-                      setInfo: (key: string, v: AksStoreModel["clusterInfo"][string]) => void;
-                      getOverrides: (key: string) => ClusterOverrides | undefined });
+  constructor(deps: {
+    accounts: () => Promise<AccountInfo[]>;
+    armFor: (accountId: string) => ArmClient;
+    clusterKey: (resourceId: string) => string;
+    concurrency: number;
+    getInfo: (key: string) => AksStoreModel["clusterInfo"][string] | undefined;
+    setInfo: (key: string, v: AksStoreModel["clusterInfo"][string]) => void;
+    getOverrides: (key: string) => ClusterOverrides | undefined;
+  });
   refresh(): Promise<DiscoveryResult>;
-  refreshClusterConfig(c: AksCluster): Promise<void>;   // принудительно заново получить server/CA
+  refreshClusterConfig(c: AksCluster): Promise<void>; // принудительно заново получить server/CA
 }
 
 // catalog.ts
 export class AksCatalog {
   readonly entities: import("mobx").IObservableArray<Common.Catalog.KubernetesCluster>;
-  constructor(deps: { writer: KubeconfigWriter; exec: () => Promise<ExecTarget>; usernameOf: (accountId: string) => string;
-                      getInfo: (key: string) => AksStoreModel["clusterInfo"][string] | undefined;
-                      getOverrides: (key: string) => ClusterOverrides | undefined; isConnected: (key: string) => boolean });
-  apply(clusters: AksCluster[]): Promise<void>;       // добавить/обновить/удалить
-  clear(): Promise<void>;                               // при выходе: disconnect + удалить всё
+  constructor(deps: {
+    writer: KubeconfigWriter;
+    exec: () => Promise<ExecTarget>;
+    usernameOf: (accountId: string) => string;
+    getInfo: (key: string) => AksStoreModel["clusterInfo"][string] | undefined;
+    getOverrides: (key: string) => ClusterOverrides | undefined;
+    isConnected: (key: string) => boolean;
+  });
+  apply(clusters: AksCluster[]): Promise<void>; // добавить/обновить/удалить
+  clear(): Promise<void>; // при выходе: disconnect + удалить всё
   find(key: string): AksCluster | undefined;
 }
 ```
@@ -522,14 +628,24 @@ export class AksCatalog {
 - Produces (`src/common/ipc.ts`):
 
 ```ts
-export const IPC = { status: "aks:status", addAccount: "aks:add-account", signInTenant: "aks:sign-in-tenant",
-  signOut: "aks:sign-out" /* (accountId) */, refresh: "aks:refresh",
-  refreshCluster: "aks:refresh-cluster", resetAdmin: "aks:reset-admin", setOverrides: "aks:set-overrides",
-  statusChanged: "aks:status-changed" } as const;
+export const IPC = {
+  status: "aks:status",
+  addAccount: "aks:add-account",
+  signInTenant: "aks:sign-in-tenant",
+  signOut: "aks:sign-out" /* (accountId) */,
+  refresh: "aks:refresh",
+  refreshCluster: "aks:refresh-cluster",
+  resetAdmin: "aks:reset-admin",
+  setOverrides: "aks:set-overrides",
+  statusChanged: "aks:status-changed",
+} as const;
 export interface AksStatus {
-  storage: "available" | "unavailable"; helper: "ok" | "failed";
+  storage: "available" | "unavailable";
+  helper: "ok" | "failed";
   accounts: DiscoveryResult["accounts"];
-  lastRefresh?: string; refreshing: boolean; error?: string;
+  lastRefresh?: string;
+  refreshing: boolean;
+  error?: string;
 }
 ```
 
@@ -549,11 +665,7 @@ export interface AksStatus {
      - `signInTenant(accountId, tenantId)`: `auth.signInTenant`, затем `refresh()`.
      - `signOut(accountId)`: сначала `auth.signOut(accountId)`.
        - Если результат `last`: `catalog.clear()`, затем `secrets.rotateNonce()`; новый nonce сразу передаётся серверу.
-       - Иначе: `refresh()`, затем `catalog.apply`. После этого удалить admin-кэш (`secrets.deleteAdmin`) у кластеров, которые пропали из списка.
-     - `setOverrides`: сохранить в store, затем `catalog.apply` для этого кластера (файл перепишется, если сменился сервер). Вызовов ARM нет.
-     - `resetAdmin`: `broker.resetAdmin`. В ответе UI получает текст «takes effect after reconnect».
-     - `refreshCluster`: `broker.resetAdmin`, затем `discovery.refreshClusterConfig`, затем `catalog.apply`.
-     - Каждый `refresh()` сохраняет `store.clusters`.
+       - Иначе: `refresh()`, затем `catalog.apply`. После этого удалить admin-кэш (`secrets.deleteAdmin`) у кластеров, которые пропали из списка. - `setOverrides`: сохранить в store, затем `catalog.apply` для этого кластера (файл перепишется, если сменился сервер). Вызовов ARM нет. - `resetAdmin`: `broker.resetAdmin`. В ответе UI получает текст «takes effect after reconnect». - `refreshCluster`: `broker.resetAdmin`, затем `discovery.refreshClusterConfig`, затем `catalog.apply`. - Каждый `refresh()` сохраняет `store.clusters`.
   7. Браузер для входа открывать через `shell.openExternal` из `electron` (main-бандл держит `electron` внешним).
   8. `onDeactivate`: `HelperServer.stop()`, снять обработчики IPC и источник каталога. Kubeconfig-файлы не удалять: подключённые кластеры должны пережить перезагрузку плагина.
 - [ ] **Step 3a:** Вынести обработчики IPC в функцию `createHandlers(deps)` в `src/main/handlers.ts` и проверить тестом `src/main/handlers.test.ts` на фейках:
@@ -579,10 +691,15 @@ export interface AksStatus {
 
 ```ts
 // context-menu.ts
-export interface MenuDeps { navigate: (path: string) => void; resetAdmin: (key: string) => Promise<void> }
-export function aksMenuItems(entity: { getId(): string; metadata: { source?: string; labels: Record<string,string> } }, deps: MenuDeps):
-  Array<{ title: string; icon: string; onClick: () => void }>;
-export function registerContextMenu(deps: MenuDeps): () => void;   // возвращает disposer (off обработчика)
+export interface MenuDeps {
+  navigate: (path: string) => void;
+  resetAdmin: (key: string) => Promise<void>;
+}
+export function aksMenuItems(
+  entity: { getId(): string; metadata: { source?: string; labels: Record<string, string> } },
+  deps: MenuDeps,
+): Array<{ title: string; icon: string; onClick: () => void }>;
+export function registerContextMenu(deps: MenuDeps): () => void; // возвращает disposer (off обработчика)
 ```
 
 - [ ] **Step 1: Написать падающие тесты:**

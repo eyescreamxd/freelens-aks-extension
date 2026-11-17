@@ -44,7 +44,6 @@ pnpm pack:dev             # prerelease bump, build and .tgz for install in Freel
 src/main/index.ts          # Main.LensExtension
 src/renderer/index.tsx     # Renderer.LensExtension
 src/helper/index.ts        # exec helper entry
-src/renderer/components/   # ErrorBoundary and registration wrappers, ErrorPage
 test/freelens-extensions.ts # runtime stub of @freelensapp/extensions for Vitest
 environment-tests/         # probes for the per-environment type-check programs
 build/                     # Vite plugins: host modules, standard decorators, CSS module declarations
@@ -116,9 +115,9 @@ mechanism; this is the list to check a change against.
   throws, not what a child throws when React renders it or what a callback of
   `KubeObjectListLayout` throws from the host's render. Such an error replaces
   the main area with the host's error, or, from a details panel or a menu item,
-  the whole cluster view with the host's crash page. Map `clusterPages`,
-  `kubeObjectDetailItems` and `kubeObjectMenuItems` through their wrappers in
-  `error-boundary.tsx` ("Renderer Components").
+  the whole cluster view with the host's crash page. Wrap `clusterPages`,
+  `kubeObjectDetailItems` and `kubeObjectMenuItems` registrations in an error
+  boundary component (none exists yet; add one with the first such registration).
 - **A cluster page gets the extension from its registration.** The host passes
   `params` only. The type check rejects a page that requires another prop, but
   not one that declares it optional ("Renderer Components").
