@@ -248,6 +248,19 @@ describe("SecretStore clearAll and quarantined files", () => {
     expect(order).toEqual(["purge:0"]);
   });
 
+  it("completes clearAll when purging the quarantine fails", async () => {
+    const { creds, data } = createFake();
+    const purgeQuarantine = async () => {
+      throw new Error("EPERM: operation not permitted");
+    };
+    const store = new SecretStore({ ...creds, purgeQuarantine });
+    await store.writeMsalCache("x");
+    await expect(store.clearAll()).resolves.toBeUndefined();
+    expect(data.size).toBe(0);
+    // The queue keeps working for the rest of the sign-out.
+    await expect(store.rotateNonce()).resolves.toMatch(/^[0-9a-f]{64}$/);
+  });
+
   it("clears a store that has no quarantine", async () => {
     const { creds, data } = createFake();
     const store = new SecretStore(creds);

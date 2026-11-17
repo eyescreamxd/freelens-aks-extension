@@ -52,6 +52,25 @@ describe("resolveCredentials", () => {
     expect(await fs.readdir(folder)).toEqual(["notes.txt"]);
   });
 
+  it("resolves to the host store even when the moved-aside files cannot be listed", async () => {
+    const hostStore = {} as CredentialsLike;
+    const spy = vi
+      .spyOn(fs, "readdir")
+      .mockRejectedValueOnce(Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" }));
+    try {
+      const r = await resolveCredentials({
+        hostCredentials: { forExtension: () => hostStore },
+        extension: {},
+        safeStorage,
+        folder,
+        platform: "win32",
+      });
+      expect(r).toEqual({ credentials: hostStore, source: "host" });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("works when no stale file exists", async () => {
     const r = await resolveCredentials({
       hostCredentials: { forExtension: () => ({}) as CredentialsLike },

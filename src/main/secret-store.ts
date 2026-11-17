@@ -146,7 +146,12 @@ export class SecretStore {
   clearAll(): Promise<void> {
     return this.enqueue(async () => {
       for (const key of await this.creds.keys()) await this.creds.delete(key);
-      await this.creds.purgeQuarantine?.();
+      try {
+        await this.creds.purgeQuarantine?.();
+      } catch {
+        // The keys are gone; a moved-aside copy that cannot be removed now (a scanner holding it, say) must not stop
+        // the rest of the sign-out. The next last sign-out or a switch to the host store tries again.
+      }
     });
   }
 }

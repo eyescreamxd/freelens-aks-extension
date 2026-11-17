@@ -31,7 +31,8 @@ export async function resolveCredentials(deps: {
     } catch (error) {
       if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error;
     }
-    await removeQuarantined(filePath);
+    // Best effort: a moved-aside copy that cannot be removed must not keep the host store from being used.
+    await removeQuarantined(filePath).catch(() => undefined);
     return { credentials, source: "host" };
   }
   return {
