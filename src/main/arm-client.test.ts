@@ -46,7 +46,36 @@ describe("ArmClient", () => {
     expect(calls[0].url).toContain("/subscriptions/sub1/providers/Microsoft.ContainerService/managedClusters");
     expect(calls[1].url).toBe("https://management.azure.com/next?page=2");
     expect(calls[0].headers.Authorization).toBe("Bearer SECRET-TOKEN");
+    expect(calls[1].headers.Authorization).toBe("Bearer SECRET-TOKEN");
     expect(getToken).toHaveBeenCalledWith("t1");
+  });
+
+  it("propagates getToken errors unretried", async () => {
+    const { client, fetch, sleep, getToken } = setup([]);
+    const boom = new Error("needs sign in");
+    getToken.mockRejectedValue(boom);
+    await expect(client.listTenants()).rejects.toBe(boom);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(sleep).not.toHaveBeenCalled();
+  });
+
+  it("throws on repeated nextLink with bounded calls", async () => {
+    const link = "https://management.azure.com/next?page=2";
+    const { client, fetch } = setup([
+      json(200, { value: [], nextLink: link }),
+      json(200, { value: [], nextLink: link }),
+      json(200, { value: [], nextLink: link }),
+    ]);
+    await expect(client.listTenants()).rejects.toBeInstanceOf(ArmError);
+    expect(fetch.mock.calls.length).toBeLessThanOrEqual(3);
+  });
+
+  it("refuses nextLink on a foreign host", async () => {
+    const { client, fetch } = setup([json(200, { value: [], nextLink: "https://evil.example/x?secret=1" })]);
+    const err = (await client.listTenants().catch((e) => e)) as ArmError;
+    expect(err).toBeInstanceOf(ArmError);
+    expect(err.message).not.toContain("secret");
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 
   it("lists tenants and subscriptions filtered by tenant", async () => {

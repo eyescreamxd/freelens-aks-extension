@@ -25,8 +25,8 @@ export interface ArmManagedCluster {
 export class ArmError extends Error {
   status: number;
   code?: string;
-  constructor(message: string, status: number, code?: string) {
-    super(message);
+  constructor(message: string, status: number, code?: string, cause?: unknown) {
+    super(message, cause === undefined ? undefined : { cause });
     this.name = "ArmError";
     this.status = status;
     this.code = code;
@@ -37,6 +37,7 @@ const ARM = "https://management.azure.com";
 const AKS_API = "2024-09-01";
 const BASE_API = "2022-12-01";
 const MAX_RETRIES = 3;
+const MAX_PAGES = 100;
 
 interface Page<T> {
   value?: T[];
@@ -98,12 +99,20 @@ export class ArmClient {
 
   private async listAll<T>(tenantId: string | undefined, firstUrl: string): Promise<T[]> {
     const out: T[] = [];
+    const visited = new Set<string>();
     let url: string | undefined = firstUrl;
     while (url) {
+      if (visited.has(url) || visited.size >= MAX_PAGES) {
+        throw new ArmError(`ARM GET ${pathOf(firstUrl)} failed: paging loop or too many pages`, 0);
+      }
+      visited.add(url);
       const res = await this.request(tenantId, "GET", url);
       const page = (await res.json()) as Page<T>;
       out.push(...(page.value ?? []));
       url = page.nextLink;
+      if (url && !isArmUrl(url)) {
+        throw new ArmError(`ARM GET ${pathOf(firstUrl)} failed: nextLink points outside ${ARM}`, 0);
+      }
     }
     return out;
   }
@@ -111,28 +120,38 @@ export class ArmClient {
   private async request(tenantId: string | undefined, method: string, url: string): Promise<Response> {
     const path = pathOf(url);
     for (let attempt = 0; ; attempt++) {
+      // Token errors (sign-in required, MSAL failures) propagate unretried and unchanged.
+      const token = await this.getToken(tenantId);
       let res: Response | undefined;
-      let netErr = false;
+      let netErr: unknown;
       try {
-        const token = await this.getToken(tenantId);
         res = await this.fetch(url, {
           method,
           headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
           signal: AbortSignal.timeout(this.timeoutMs),
         });
       } catch (e) {
-        if (e instanceof Error && e.name === "ArmError") throw e;
-        netErr = true;
+        netErr = e;
       }
       if (res?.ok) return res;
-      const retryable = netErr || res!.status === 429 || res!.status >= 500;
+      const retryable = netErr !== undefined || res!.status === 429 || res!.status >= 500;
       if (!retryable || attempt >= MAX_RETRIES) {
-        if (netErr) throw new ArmError(`ARM ${method} ${path} failed: network error`, 0);
+        if (netErr !== undefined) {
+          throw new ArmError(`ARM ${method} ${path} failed: network error`, 0, undefined, netErr);
+        }
         const code = await errorCode(res!);
         throw new ArmError(`ARM ${method} ${path} failed: ${res!.status}${code ? ` ${code}` : ""}`, res!.status, code);
       }
       await this.sleep(delayMs(res, attempt));
     }
+  }
+}
+
+function isArmUrl(url: string): boolean {
+  try {
+    return new URL(url).origin === ARM;
+  } catch {
+    return false;
   }
 }
 
