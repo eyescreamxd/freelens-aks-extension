@@ -1,4 +1,5 @@
 import { type AksStatus, IPC, type IpcResult } from "../common/ipc";
+import { isDnsHostname, isTenantId } from "../common/model";
 import { NeedsSignInError } from "./auth";
 import { errorMessage } from "./controller";
 
@@ -145,7 +146,10 @@ export function createHandlers(deps: HandlerDeps): AksHandlers {
 
     signInTenant: (accountId, tenantId) =>
       run(async () => {
-        if (!isNonEmptyString(accountId) || !isNonEmptyString(tenantId)) throw new Error("Invalid arguments");
+        // The tenant goes into the authority URL: a GUID or a domain name, never a path or a reserved word.
+        if (!isNonEmptyString(accountId) || !(isTenantId(tenantId) || isDnsHostname(tenantId))) {
+          throw new Error("Invalid arguments");
+        }
         await interactive(() => deps.auth.signInTenant(accountId, tenantId));
       }),
 
@@ -207,7 +211,11 @@ export function createHandlers(deps: HandlerDeps): AksHandlers {
     setOverrides: (clusterKey, overrides) =>
       run(async () => {
         const cluster = knownCluster(clusterKey);
-        store.setOverrides(cluster.key, toOverrides(overrides));
+        const next = toOverrides(overrides);
+        if (next?.accountId !== undefined && !cluster.accountIds.includes(next.accountId)) {
+          throw new Error("The account does not see this cluster");
+        }
+        store.setOverrides(cluster.key, next);
         // Rewrites only files whose content changed, e.g. a new server; no ARM call.
         await controller.applyAll();
       }),

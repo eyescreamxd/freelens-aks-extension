@@ -43,6 +43,8 @@ const cluster = (key: string, accountIds = ["a"]): AksCluster => ({
   accountIds,
 });
 
+const TENANT = "11111111-1111-1111-1111-111111111111";
+
 const STATUS: AksStatus = {
   storage: "available",
   helper: "ok",
@@ -231,7 +233,8 @@ describe("createHandlers", () => {
   });
 
   it("setOverrides stores and applies without ARM calls", async () => {
-    const { handlers, deps, calls } = setup();
+    const { handlers, deps, calls, store } = setup();
+    store.clusters.k1 = cluster("k1", ["a", "b"]);
     await expect(handlers.setOverrides("k1", { server: "private", mode: "admin", accountId: "b" })).resolves.toEqual({
       ok: true,
       value: undefined,
@@ -252,6 +255,16 @@ describe("createHandlers", () => {
     await expect(handlers.setOverrides("nope", {})).resolves.toEqual({ ok: false, error: "Unknown cluster" });
   });
 
+  it("setOverrides refuses an account that does not see the cluster, storing nothing", async () => {
+    const { handlers, deps } = setup();
+    await expect(handlers.setOverrides("k1", { mode: "admin", accountId: "b" })).resolves.toEqual({
+      ok: false,
+      error: "The account does not see this cluster",
+    });
+    expect(deps.store.setOverrides).not.toHaveBeenCalled();
+    expect(deps.controller.applyAll).not.toHaveBeenCalled();
+  });
+
   it("resetAdmin deletes the admin cache and says when it takes effect", async () => {
     const { handlers, deps } = setup();
     await expect(handlers.resetAdmin("k1")).resolves.toEqual({ ok: true, value: RESET_ADMIN_NOTE });
@@ -270,10 +283,20 @@ describe("createHandlers", () => {
   it("signInTenant validates its arguments, signs in and refreshes", async () => {
     const { handlers, calls, deps } = setup();
     await expect(handlers.signInTenant("a", 3)).resolves.toEqual({ ok: false, error: "Invalid arguments" });
-    await expect(handlers.signInTenant("a", "t1")).resolves.toMatchObject({ ok: true });
-    expect(deps.auth.signInTenant).toHaveBeenCalledWith("a", "t1");
-    expect(calls).toEqual(["signInTenant", "refreshAfterChange"]);
+    await expect(handlers.signInTenant("a", TENANT)).resolves.toMatchObject({ ok: true });
+    expect(deps.auth.signInTenant).toHaveBeenCalledWith("a", TENANT);
+    await expect(handlers.signInTenant("a", "contoso.onmicrosoft.com")).resolves.toMatchObject({ ok: true });
+    expect(calls).toEqual(["signInTenant", "refreshAfterChange", "signInTenant", "refreshAfterChange"]);
   });
+
+  it.each(["t1", "../common", "organizations/x", "a b", "contoso", `${"x".repeat(64)}.example`])(
+    "signInTenant refuses the tenant %j, which is neither a GUID nor a domain",
+    async (tenantId) => {
+      const { handlers, deps } = setup();
+      await expect(handlers.signInTenant("a", tenantId)).resolves.toEqual({ ok: false, error: "Invalid arguments" });
+      expect(deps.auth.signInTenant).not.toHaveBeenCalled();
+    },
+  );
 
   it("allows one interactive sign-in at a time", async () => {
     const { handlers, deps } = setup();
@@ -283,7 +306,10 @@ describe("createHandlers", () => {
     );
     const first = handlers.addAccount();
     await expect(handlers.addAccount()).resolves.toEqual({ ok: false, error: "Sign-in already in progress" });
-    await expect(handlers.signInTenant("a", "t")).resolves.toEqual({ ok: false, error: "Sign-in already in progress" });
+    await expect(handlers.signInTenant("a", TENANT)).resolves.toEqual({
+      ok: false,
+      error: "Sign-in already in progress",
+    });
     finish();
     await expect(first).resolves.toMatchObject({ ok: true });
     await expect(handlers.addAccount()).resolves.toMatchObject({ ok: true });

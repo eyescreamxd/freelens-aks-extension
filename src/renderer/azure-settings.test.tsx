@@ -97,6 +97,16 @@ describe("AzureSettingsView", () => {
     expect(client.invoke).toHaveBeenCalledWith(IPC.setOverrides, "k1", { accountId: "a2" });
   });
 
+  it("drops a stored account that no longer sees the cluster when another switch changes", async () => {
+    const { client } = setup(
+      { privateFqdn: "c.privatelink.westeurope.azmk8s.io" },
+      { overrides: { mode: "entra", accountId: "gone" } },
+    );
+    const select = await screen.findByLabelText("Public / Private API server");
+    fireEvent.change(select, { target: { value: "private" } });
+    expect(client.invoke).toHaveBeenCalledWith(IPC.setOverrides, "k1", { mode: "entra", server: "private" });
+  });
+
   it("says next to every switch that it takes effect after reconnect", async () => {
     setup({
       localAccountsDisabled: false,

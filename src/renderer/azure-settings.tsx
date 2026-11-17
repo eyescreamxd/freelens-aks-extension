@@ -107,7 +107,13 @@ export const AzureSettingsView = observer(function AzureSettingsView({
   if (cluster.fqdn) servers.push("public");
   if (cluster.privateFqdn) servers.push("private");
 
-  const setOverrides = (patch: ClusterOverrides) => void call(IPC.setOverrides, key, { ...overrides, ...patch });
+  // A stored account that no longer sees the cluster would make main refuse the whole change: leave it out.
+  const { accountId: storedAccount, ...rest } = overrides ?? {};
+  const kept: ClusterOverrides =
+    storedAccount !== undefined && cluster.accountIds.includes(storedAccount)
+      ? { ...rest, accountId: storedAccount }
+      : rest;
+  const setOverrides = (patch: ClusterOverrides) => void call(IPC.setOverrides, key, { ...kept, ...patch });
 
   const resetAdmin = async () => {
     const result = await call<string>(IPC.resetAdmin, key);
