@@ -24,6 +24,7 @@ const SOURCE = "azure-aks";
 export class AksCatalog {
   readonly entities: IObservableArray<Common.Catalog.KubernetesCluster> = observable.array([], { deep: false });
   private known = new Map<string, AksCluster>();
+  private queue: Promise<void> = Promise.resolve();
 
   constructor(private readonly deps: CatalogDeps) {}
 
@@ -31,25 +32,37 @@ export class AksCatalog {
     return this.known.get(key);
   }
 
-  async apply(clusters: AksCluster[]): Promise<void> {
+  /** Serialized with clear(): overlapping calls run one after another, a rejection does not block the next. */
+  apply(clusters: AksCluster[]): Promise<void> {
+    return this.enqueue(() => this.applyNow(clusters));
+  }
+
+  clear(): Promise<void> {
+    return this.enqueue(() => this.applyNow([]));
+  }
+
+  private enqueue(task: () => Promise<void>): Promise<void> {
+    const run = this.queue.then(task);
+    this.queue = run.catch(() => {});
+    return run;
+  }
+
+  private async applyNow(clusters: AksCluster[]): Promise<void> {
     const exec = await this.deps.exec();
-    const next = new Map<string, AksCluster>();
+    const wanted = new Set<string>();
     for (const c of clusters) {
       const ep = this.endpointFor(c);
       if (ep === undefined) continue; // nothing to connect to
-      next.set(c.key, c);
+      wanted.add(c.key);
       await this.deps.writer.write(c.tenantId, c.key, buildExecKubeconfig(c.key, ep, exec));
       this.upsertEntity(c);
+      this.known.set(c.key, c);
     }
-    for (const [key, old] of this.known) {
-      if (!next.has(key)) await this.remove(key, old);
+    // Removals come from the live entities as well as `known`, so a failed earlier apply cannot leak them.
+    const stale = new Set([...this.known.keys(), ...this.entities.map((e) => e.getId())]);
+    for (const key of stale) {
+      if (!wanted.has(key)) await this.remove(key);
     }
-    this.known = next;
-  }
-
-  async clear(): Promise<void> {
-    for (const [key, c] of this.known) await this.remove(key, c);
-    this.known = new Map();
   }
 
   /** Server for the selected kind: cached endpoint, else derived from the ARM fqdn with the stored CA. */
@@ -67,13 +80,15 @@ export class AksCatalog {
   private labelsFor(c: AksCluster): Record<string, string> {
     const o = this.deps.getOverrides(c.key);
     const accountId = selectAccount(c, o);
+    const info = this.deps.getInfo(c.key);
+    const unavailable = info === undefined || info.error !== undefined || Object.keys(info.endpoints).length === 0;
     return {
       "azure-account": accountId === undefined ? "" : this.deps.usernameOf(accountId),
       "azure-tenant": c.tenantName,
       "azure-subscription": c.subscriptionName,
       "azure-resource-group": c.resourceGroup,
       "azure-region": c.location,
-      "aks-auth": authLabel(c, o),
+      "aks-auth": unavailable ? "unavailable" : authLabel(c, o),
       "aks-private": String(c.privateCluster),
       "aks-power-state": c.powerState,
     };
@@ -98,12 +113,14 @@ export class AksCatalog {
     );
   }
 
-  private async remove(key: string, c: AksCluster): Promise<void> {
+  private async remove(key: string): Promise<void> {
     const entity = this.entities.find((e) => e.getId() === key);
     if (entity) {
       if (this.deps.isConnected(key)) await entity.disconnect();
       this.entities.remove(entity);
     }
-    await this.deps.writer.remove(c.tenantId, key);
+    const c = this.known.get(key);
+    if (c) await this.deps.writer.remove(c.tenantId, key);
+    this.known.delete(key);
   }
 }

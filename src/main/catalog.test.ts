@@ -153,6 +153,7 @@ describe("AksCatalog", () => {
     const { catalog, writer } = setup({ info: { [a.key]: { endpoints: {}, error: "no access to cluster config" } } });
     await catalog.apply([a]);
     const cfg = await readCfg(writer.pathFor("t1", a.key));
+    expect(catalog.entities[0].metadata.labels["aks-auth"]).toBe("unavailable");
     expect(cfg.clusters[0].cluster.server).toBe("https://a.hcp.example.io:443");
     expect(cfg.clusters[0].cluster["certificate-authority-data"]).toBeUndefined();
   });
@@ -183,6 +184,36 @@ describe("AksCatalog", () => {
     await catalog.apply([a]);
     expect(catalog.entities).toHaveLength(0);
     await expect(stat(writer.pathFor("t1", a.key))).rejects.toThrow();
+  });
+
+  it("serializes overlapping applies so the later call wins", async () => {
+    const a = cluster("a");
+    const b = cluster("b");
+    const { catalog, writer } = setup();
+    await Promise.all([catalog.apply([a, b]), catalog.apply([a])]);
+    expect(catalog.entities.map((e) => e.metadata.uid)).toEqual([a.key]);
+    expect((await writer.listKeys()).map((k) => k.clusterKey)).toEqual([a.key]);
+  });
+
+  it("does not let a rejected apply block the next one", async () => {
+    const a = cluster("a");
+    let fail = true;
+    const writer = new KubeconfigWriter(dir);
+    const catalog = new AksCatalog({
+      writer,
+      exec: async () => {
+        if (fail) throw new Error("boom");
+        return { execPath: "/node", helperPath: "/h.js", endpoint: "ep", nonce: "n" };
+      },
+      usernameOf: (id) => id,
+      getInfo: () => undefined,
+      getOverrides: () => undefined,
+      isConnected: () => false,
+    });
+    await expect(catalog.apply([a])).rejects.toThrow("boom");
+    fail = false;
+    await catalog.apply([a]);
+    expect(catalog.entities).toHaveLength(1);
   });
 
   it("clear() removes all entities and files", async () => {
