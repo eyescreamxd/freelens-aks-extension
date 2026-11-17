@@ -70,7 +70,7 @@ describe("buildExecKubeconfig", () => {
   const ep = { server: "https://example.invalid:443", certificateAuthorityData: CA };
   const target = {
     execPath: "/opt/Freelens/freelens",
-    helperPath: "/ext/bin/helper.js",
+    helperPath: "/ext/bin/helper.mjs",
     endpoint: "/tmp/s.sock",
     nonce: "n0nce",
   };
@@ -144,6 +144,24 @@ describe("KubeconfigWriter", () => {
     await writer.write("t1", "k1", "a: 1\n");
     await writer.remove("t1", "k1");
     expect(await writer.listKeys()).toEqual([]);
+  });
+
+  it.each([".", "..", "../x", "a/b", "a\\b", "", "t 1", "c:"])("refuses the path segment %j", (segment) => {
+    expect(() => writer.pathFor(segment, "k1")).toThrow("Invalid kubeconfig path segment");
+    expect(() => writer.pathFor("t1", segment)).toThrow("Invalid kubeconfig path segment");
+  });
+
+  it("writes nothing outside its root for a hostile tenant ID", async () => {
+    await expect(writer.write("..", "k1", "a\n")).rejects.toThrow("Invalid kubeconfig path segment");
+    await expect(readdir(join(root, ".."))).resolves.not.toContain("k1.yaml");
+  });
+
+  it("listKeys skips directories and files whose names are not safe segments", async () => {
+    await writer.write("t1", "k1", "a\n");
+    await mkdir(join(root, "bad name"), { recursive: true });
+    await writeFile(join(root, "bad name", "k2.yaml"), "x");
+    await writeFile(join(root, "t1", "bad key.yaml"), "x");
+    expect(await writer.listKeys()).toEqual([{ tenantId: "t1", clusterKey: "k1" }]);
   });
 
   it("listKeys returns written pairs only", async () => {

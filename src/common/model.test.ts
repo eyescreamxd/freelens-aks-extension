@@ -4,6 +4,7 @@ import {
   AZURE_CLI_CLIENT_ID,
   authLabel,
   availableModes,
+  clampConcurrency,
   isValidClientId,
   resolveClientId,
   selectAccount,
@@ -98,5 +99,26 @@ describe("client ID validation", () => {
     expect(resolveClientId("oops")).toEqual({ clientId: AZURE_CLI_CLIENT_ID, invalid: true });
     expect(resolveClientId("")).toEqual({ clientId: AZURE_CLI_CLIENT_ID, invalid: true });
     expect(isValidClientId("1111111-2222-3333-4444-555555555555")).toBe(false);
+  });
+});
+
+describe("clampConcurrency", () => {
+  it("keeps whole numbers in 1..16", () => {
+    expect(clampConcurrency(1)).toBe(1);
+    expect(clampConcurrency(8)).toBe(8);
+    expect(clampConcurrency(16)).toBe(16);
+  });
+
+  it("clamps out-of-range values and truncates fractions", () => {
+    expect(clampConcurrency(0)).toBe(1);
+    expect(clampConcurrency(-3)).toBe(1);
+    expect(clampConcurrency(64)).toBe(16);
+    expect(clampConcurrency(2.7)).toBe(2);
+  });
+
+  it("falls back to 4 for anything that is not a finite number", () => {
+    for (const v of [Number.NaN, Number.POSITIVE_INFINITY, undefined, null, "8", {}]) {
+      expect(clampConcurrency(v)).toBe(4);
+    }
   });
 });

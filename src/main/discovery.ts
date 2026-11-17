@@ -2,14 +2,15 @@ import {
   type AksCluster,
   type ClusterInfo,
   type ClusterOverrides,
+  clampConcurrency,
   type DiscoveryAccount,
   selectAuthMode,
   selectServerKind,
   type TenantStatus,
 } from "../common/model";
-import { type ArmClient, ArmError, toAksCluster } from "./arm-client";
+import { type ArmClient, ArmError, isAksResourceId, toAksCluster } from "./arm-client";
 import { type AccountInfo, NeedsSignInError } from "./auth";
-import { parseAksKubeconfig } from "./kubeconfig";
+import { isSafeSegment, parseAksKubeconfig } from "./kubeconfig";
 
 export type { DiscoveryAccount, TenantStatus } from "../common/model";
 
@@ -40,7 +41,7 @@ async function mapLimited<T>(items: T[], limit: number, fn: (item: T) => Promise
   const worker = async (): Promise<void> => {
     while (next < items.length) await fn(items[next++]);
   };
-  await Promise.all(Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, worker));
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(clampConcurrency(limit), items.length)) }, worker));
 }
 
 export class DiscoveryService {
@@ -87,6 +88,8 @@ export class DiscoveryService {
       return { account, clusters };
     }
     for (const t of tenants) {
+      // ARM content is data: a tenant ID that is not a plain segment would reach URLs and file paths.
+      if (typeof t.tenantId !== "string" || !isSafeSegment(t.tenantId)) continue;
       const status: TenantStatus = { tenantId: t.tenantId, displayName: t.displayName, state: "ok" };
       account.tenants.push(status);
       let subs;
@@ -100,6 +103,8 @@ export class DiscoveryService {
       for (const s of subs) {
         try {
           for (const m of await arm.listManagedClusters(t.tenantId, s.subscriptionId)) {
+            // The ID is joined onto the ARM origin for credential calls; a malformed one is dropped.
+            if (typeof m.id !== "string" || !isAksResourceId(m.id)) continue;
             clusters.push(toAksCluster(t, s, m, this.deps.clusterKey(m.id), acc.accountId));
           }
         } catch (e) {

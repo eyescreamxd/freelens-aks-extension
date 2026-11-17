@@ -38,6 +38,19 @@ const AKS_API = "2024-09-01";
 const BASE_API = "2022-12-01";
 const MAX_RETRIES = 3;
 const MAX_PAGES = 100;
+/** A server-sent Retry-After longer than this is cut down, so one throttled call cannot stall a refresh. */
+const MAX_RETRY_AFTER_MS = 30_000;
+
+const AKS_RESOURCE_ID =
+  /^\/subscriptions\/[^/?#@]+\/resourceGroups\/[^/?#@]+\/providers\/Microsoft\.ContainerService\/managedClusters\/[^/?#@]+$/i;
+
+/**
+ * True for the ID of an AKS managed cluster. ARM content and the user-writable store are data, and the ID is joined
+ * onto the ARM origin, so anything else (a leading `@host`, `//host`, a query or extra segments) is refused.
+ */
+export function isAksResourceId(id: string): boolean {
+  return AKS_RESOURCE_ID.test(id);
+}
 
 interface Page<T> {
   value?: T[];
@@ -49,17 +62,20 @@ export class ArmClient {
   private readonly getToken: GetArmToken;
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly timeoutMs: number;
+  private readonly now: () => Date;
 
   constructor(deps: {
     fetch: Fetch;
     getToken: GetArmToken;
     sleep?: (ms: number) => Promise<void>;
     timeoutMs?: number;
+    now?: () => Date;
   }) {
     this.fetch = deps.fetch;
     this.getToken = deps.getToken;
     this.sleep = deps.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
     this.timeoutMs = deps.timeoutMs ?? 30000;
+    this.now = deps.now ?? (() => new Date());
   }
 
   listTenants(): Promise<ArmTenant[]> {
@@ -74,7 +90,7 @@ export class ArmClient {
   listManagedClusters(tenantId: string, subscriptionId: string): Promise<ArmManagedCluster[]> {
     return this.listAll<ArmManagedCluster>(
       tenantId,
-      `${ARM}/subscriptions/${subscriptionId}/providers/Microsoft.ContainerService/managedClusters?api-version=${AKS_API}`,
+      `${ARM}/subscriptions/${encodeURIComponent(subscriptionId)}/providers/Microsoft.ContainerService/managedClusters?api-version=${AKS_API}`,
     );
   }
 
@@ -87,7 +103,10 @@ export class ArmClient {
   }
 
   private async credential(tenantId: string, resourceId: string, op: string, server: ServerKind): Promise<string> {
+    // The bearer token must reach ARM only: refuse an ID that would move the request to another host.
+    if (!isAksResourceId(resourceId)) throw new ArmError(`ARM POST ${op} failed: Invalid AKS resource ID`, 0);
     const url = `${ARM}${resourceId}/${op}?api-version=${AKS_API}&server-fqdn=${server}`;
+    if (!isArmUrl(url)) throw new ArmError(`ARM POST ${op} failed: Invalid AKS resource ID`, 0);
     const res = await this.request(tenantId, "POST", url);
     const body = (await res.json().catch(() => undefined)) as { kubeconfigs?: Array<{ value?: string }> } | undefined;
     const value = body?.kubeconfigs?.[0]?.value;
@@ -142,7 +161,7 @@ export class ArmClient {
         const code = await errorCode(res!);
         throw new ArmError(`ARM ${method} ${path} failed: ${res!.status}${code ? ` ${code}` : ""}`, res!.status, code);
       }
-      await this.sleep(delayMs(res, attempt));
+      await this.sleep(delayMs(res, attempt, this.now()));
     }
   }
 }
@@ -163,11 +182,17 @@ function pathOf(url: string): string {
   }
 }
 
-function delayMs(res: Response | undefined, attempt: number): number {
-  const ra = res?.headers.get("Retry-After");
-  if (ra !== null && ra !== undefined) {
-    const secs = Number(ra);
-    if (Number.isFinite(secs) && secs >= 0) return secs * 1000;
+/** Retry-After in seconds or as an HTTP date, capped at 30 s; otherwise exponential backoff. */
+function delayMs(res: Response | undefined, attempt: number, now: Date): number {
+  const ra = res?.headers.get("Retry-After")?.trim();
+  if (ra !== undefined && ra !== "") {
+    let ms: number | undefined;
+    if (/^\d+(\.\d+)?$/.test(ra)) ms = Number(ra) * 1000;
+    else {
+      const at = Date.parse(ra);
+      if (Number.isFinite(at)) ms = Math.max(0, at - now.getTime());
+    }
+    if (ms !== undefined && Number.isFinite(ms)) return Math.min(ms, MAX_RETRY_AFTER_MS);
   }
   return 1000 * 2 ** attempt;
 }

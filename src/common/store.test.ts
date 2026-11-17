@@ -32,3 +32,13 @@ describe("AksStore", () => {
     expect(s.overrides).toEqual({});
   });
 });
+
+describe("AksStore concurrency", () => {
+  it("clamps a stored value that is out of range or not a number", () => {
+    const s = new AksStore();
+    s.fromStore({ concurrency: Number.NaN });
+    expect(s.concurrency).toBe(4);
+    s.fromStore({ concurrency: 99 });
+    expect(s.concurrency).toBe(16);
+  });
+});

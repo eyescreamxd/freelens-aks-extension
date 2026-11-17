@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import { ArmClient, ArmError, toAksCluster } from "./arm-client";
+import { ArmClient, ArmError, isAksResourceId, toAksCluster } from "./arm-client";
+
+const RID = "/subscriptions/s/resourceGroups/rg/providers/Microsoft.ContainerService/managedClusters/c";
 
 interface Call {
   url: string;
@@ -11,7 +13,7 @@ function json(status: number, body: unknown, headers: Record<string, string> = {
   return new Response(JSON.stringify(body), { status, headers });
 }
 
-function setup(responses: Array<Response | Error>) {
+function setup(responses: Array<Response | Error>, opts: { now?: () => Date } = {}) {
   const calls: Call[] = [];
   const queue = [...responses];
   const fetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
@@ -27,7 +29,7 @@ function setup(responses: Array<Response | Error>) {
   });
   const sleep = vi.fn(async (_ms: number) => {});
   const getToken = vi.fn(async (_t: string | undefined) => "SECRET-TOKEN");
-  const client = new ArmClient({ fetch: fetch as unknown as typeof globalThis.fetch, getToken, sleep });
+  const client = new ArmClient({ fetch: fetch as unknown as typeof globalThis.fetch, getToken, sleep, now: opts.now });
   return { client, calls, sleep, getToken, fetch };
 }
 
@@ -101,6 +103,36 @@ describe("ArmClient", () => {
     expect(sleep).toHaveBeenCalledWith(2000);
   });
 
+  it("caps a large Retry-After at 30 seconds", async () => {
+    const { client, sleep } = setup([json(429, {}, { "Retry-After": "3600" }), json(200, { value: [] })]);
+    await client.listTenants();
+    expect(sleep).toHaveBeenCalledWith(30_000);
+  });
+
+  it("honours an HTTP-date Retry-After, capped and never negative", async () => {
+    const now = new Date("2026-11-17T10:00:00Z");
+    const later = new Date(now.getTime() + 5000).toUTCString();
+    const far = new Date(now.getTime() + 3_600_000).toUTCString();
+    const past = new Date(now.getTime() - 5000).toUTCString();
+    const { client, sleep } = setup(
+      [
+        json(503, {}, { "Retry-After": later }),
+        json(503, {}, { "Retry-After": far }),
+        json(503, {}, { "Retry-After": past }),
+        json(200, { value: [] }),
+      ],
+      { now: () => now },
+    );
+    await client.listTenants();
+    expect(sleep.mock.calls.map((c) => c[0])).toEqual([5000, 30_000, 0]);
+  });
+
+  it("falls back to backoff for an unparsable Retry-After", async () => {
+    const { client, sleep } = setup([json(429, {}, { "Retry-After": "soon" }), json(200, { value: [] })]);
+    await client.listTenants();
+    expect(sleep).toHaveBeenCalledWith(1000);
+  });
+
   it("uses exponential backoff and gives up after 4 attempts on 500", async () => {
     const { client, sleep, fetch } = setup([json(500, {}), json(500, {}), json(500, {}), json(500, {})]);
     await expect(client.listTenants()).rejects.toMatchObject({ status: 500 });
@@ -141,13 +173,59 @@ describe("ArmClient", () => {
 
   it("posts listClusterAdminCredential", async () => {
     const { client, calls } = setup([json(200, { kubeconfigs: [{ value: "QURN" }] })]);
-    expect(await client.listAdminCredential("t1", "/subscriptions/s/x/c", "private")).toBe("QURN");
+    expect(await client.listAdminCredential("t1", RID, "private")).toBe("QURN");
     expect(calls[0].url).toContain("/listClusterAdminCredential?api-version=2024-09-01&server-fqdn=private");
+  });
+
+  it.each([
+    [
+      "a host before the path",
+      "@evil.example/subscriptions/s/resourceGroups/rg/providers/Microsoft.ContainerService/managedClusters/c",
+    ],
+    [
+      "a protocol-relative host",
+      "//evil.example/subscriptions/s/resourceGroups/rg/providers/Microsoft.ContainerService/managedClusters/c",
+    ],
+    ["another provider", "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/c"],
+    ["a query", "/subscriptions/s/resourceGroups/rg/providers/Microsoft.ContainerService/managedClusters/c?x=1"],
+    ["extra segments", `${RID}/../../x`],
+  ])("refuses a credential call for a resource ID with %s, sending no token", async (_name, resourceId) => {
+    const { client, fetch, getToken } = setup([json(200, { kubeconfigs: [{ value: "QUJD" }] })]);
+    await expect(client.listAdminCredential("t", resourceId, "public")).rejects.toThrow("Invalid AKS resource ID");
+    expect(fetch).not.toHaveBeenCalled();
+    expect(getToken).not.toHaveBeenCalled();
+  });
+
+  it("encodes the subscription ID in the cluster list URL", async () => {
+    const { client, calls } = setup([json(200, { value: [] })]);
+    await client.listManagedClusters("t", "s/../x?y");
+    expect(new URL(calls[0].url).pathname).toBe(
+      "/subscriptions/s%2F..%2Fx%3Fy/providers/Microsoft.ContainerService/managedClusters",
+    );
   });
 
   it("fails when credential response has no kubeconfig", async () => {
     const { client } = setup([json(200, { kubeconfigs: [] })]);
-    await expect(client.listUserCredential("t", "/subscriptions/s/x/c", "public")).rejects.toBeInstanceOf(ArmError);
+    await expect(client.listUserCredential("t", RID, "public")).rejects.toBeInstanceOf(ArmError);
+  });
+});
+
+describe("isAksResourceId", () => {
+  it("accepts a managed cluster ID in any letter case", () => {
+    expect(isAksResourceId(RID)).toBe(true);
+    expect(isAksResourceId(RID.toLowerCase())).toBe(true);
+  });
+
+  it("rejects anything else", () => {
+    for (const id of [
+      "",
+      "@h/subscriptions/s",
+      `${RID}/x`,
+      `${RID}#f`,
+      "/subscriptions/s@h/resourceGroups/rg/providers/Microsoft.ContainerService/managedClusters/c",
+    ]) {
+      expect(isAksResourceId(id)).toBe(false);
+    }
   });
 });
 

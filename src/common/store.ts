@@ -1,6 +1,13 @@
 import { Common } from "@freelensapp/extensions";
 import { action, observable } from "mobx";
-import { type AksCluster, AZURE_CLI_CLIENT_ID, type ClusterInfo, type ClusterOverrides } from "./model";
+import {
+  type AksCluster,
+  AZURE_CLI_CLIENT_ID,
+  type ClusterInfo,
+  type ClusterOverrides,
+  clampConcurrency,
+  DEFAULT_CONCURRENCY,
+} from "./model";
 
 export interface AksStoreModel {
   clientId: string;
@@ -18,7 +25,7 @@ export interface AksStoreModel {
 
 export class AksStore extends Common.Store.ExtensionStore<AksStoreModel> {
   @observable accessor clientId: string = AZURE_CLI_CLIENT_ID;
-  @observable accessor concurrency = 4;
+  @observable accessor concurrency = DEFAULT_CONCURRENCY;
   @observable accessor accountOrder: string[] = [];
   @observable accessor endpointId: string | undefined = undefined;
   @observable accessor clusters: Record<string, AksCluster> = {};
@@ -31,7 +38,7 @@ export class AksStore extends Common.Store.ExtensionStore<AksStoreModel> {
       configName: "aks-connector-store",
       defaults: {
         clientId: AZURE_CLI_CLIENT_ID,
-        concurrency: 4,
+        concurrency: DEFAULT_CONCURRENCY,
         accountOrder: [],
         clusters: {},
         overrides: {},
@@ -42,7 +49,8 @@ export class AksStore extends Common.Store.ExtensionStore<AksStoreModel> {
 
   fromStore(data: Partial<AksStoreModel>): void {
     this.clientId = data.clientId ?? AZURE_CLI_CLIENT_ID;
-    this.concurrency = data.concurrency ?? 4;
+    // The store file is user-writable and has no UI for this value, so it is clamped on every load.
+    this.concurrency = clampConcurrency(data.concurrency);
     this.accountOrder = data.accountOrder ?? [];
     this.endpointId = data.endpointId;
     this.clusters = data.clusters ?? {};

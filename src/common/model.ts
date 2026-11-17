@@ -14,6 +14,15 @@ export function resolveClientId(stored: string): { clientId: string; invalid: bo
   return { clientId: AZURE_CLI_CLIENT_ID, invalid: true };
 }
 
+export const DEFAULT_CONCURRENCY = 4;
+const MAX_CONCURRENCY = 16;
+
+/** Parallel credential calls of a refresh: a whole number in 1..16; anything that is not a finite number gives 4. */
+export function clampConcurrency(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return DEFAULT_CONCURRENCY;
+  return Math.min(MAX_CONCURRENCY, Math.max(1, Math.trunc(value)));
+}
+
 export type AuthMode = "entra" | "admin";
 export type ServerKind = "public" | "private";
 

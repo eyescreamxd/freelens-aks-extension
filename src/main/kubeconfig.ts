@@ -92,10 +92,19 @@ export function buildExecKubeconfig(clusterKey: string, ep: ClusterEndpoint, t: 
   });
 }
 
+const SEGMENT = /^[A-Za-z0-9._-]+$/;
+
+/** A single path segment that stays inside its parent: safe characters only, and neither `.` nor `..`. */
+export function isSafeSegment(value: string): boolean {
+  return SEGMENT.test(value) && value !== "." && value !== "..";
+}
+
 export class KubeconfigWriter {
   constructor(private readonly rootDir: string) {}
 
+  /** Tenant IDs come from ARM and the user-writable store, so both segments are checked before joining. */
   pathFor(tenantId: string, clusterKey: string): string {
+    if (!isSafeSegment(tenantId) || !isSafeSegment(clusterKey)) throw new Error("Invalid kubeconfig path segment");
     return join(this.rootDir, tenantId, `${clusterKey}.yaml`);
   }
 
@@ -133,10 +142,12 @@ export class KubeconfigWriter {
       throw e;
     }
     for (const tenant of tenants) {
-      if (!tenant.isDirectory()) continue;
+      // Only names this writer could have created, so remove() never gets a path it would refuse.
+      if (!tenant.isDirectory() || !isSafeSegment(tenant.name)) continue;
       for (const file of await readdir(join(this.rootDir, tenant.name), { withFileTypes: true })) {
-        if (file.isFile() && file.name.endsWith(".yaml")) {
-          result.push({ tenantId: tenant.name, clusterKey: file.name.slice(0, -".yaml".length) });
+        const clusterKey = file.name.slice(0, -".yaml".length);
+        if (file.isFile() && file.name.endsWith(".yaml") && isSafeSegment(clusterKey)) {
+          result.push({ tenantId: tenant.name, clusterKey });
         }
       }
     }

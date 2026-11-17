@@ -223,6 +223,24 @@ describe("DiscoveryService", () => {
     expect(arm.listUserCredential).toHaveBeenCalledTimes(2);
   });
 
+  it("drops clusters with a malformed resource ID and tenants with an unsafe ID", async () => {
+    const bad = { ...mc("s1", "rg", "evil"), id: "@evil.example/subscriptions/s1/x" };
+    const arm = fakeArm({
+      tenants: [T1, { tenantId: "../t", displayName: "Bad" }],
+      subs: { t1: [sub("t1", "s1")], "../t": [sub("../t", "s2")] },
+      clusters: { s1: [mc("s1", "rg", "good"), bad], s2: [mc("s2", "rg", "other")] },
+    });
+    const { clusters } = await setup({ a: arm }).svc.refresh();
+    expect(clusters.map((c) => c.name)).toEqual(["good"]);
+    expect(arm.listUserCredential).toHaveBeenCalledTimes(1);
+  });
+
+  it("still fetches credentials when the stored concurrency is not a number", async () => {
+    const arm = fakeArm({ tenants: [T1], subs: { t1: [sub("t1", "s1")] }, clusters: { s1: [mc("s1", "rg", "a")] } });
+    await setup({ a: arm }, { concurrency: Number.NaN }).svc.refresh();
+    expect(arm.listUserCredential).toHaveBeenCalledTimes(1);
+  });
+
   it("never runs more than `concurrency` credential calls at once", async () => {
     const names = ["a", "b", "c", "d", "e", "f", "g"];
     let active = 0;
