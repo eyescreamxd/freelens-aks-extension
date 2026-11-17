@@ -37,7 +37,7 @@ const MAX_ERROR = 300;
 
 /** Printed whenever the peer has not proved that it knows the cluster key: nothing it sent is shown. */
 export const UNVERIFIED =
-  "Freelens AKS connector could not be verified: another program may be using its endpoint. Restart Freelens.";
+  "Freelens AKS connector could not be verified. Reconnect the cluster in Freelens; if it persists, restart Freelens.";
 export const UNSAFE_ENDPOINT = "Freelens AKS connector endpoint folder is not safe; restart Freelens.";
 const INVALID_RESPONSE = "Freelens AKS connector sent an invalid response";
 const STATUS_FIELDS = new Set(["token", "clientCertificateData", "clientKeyData", "expirationTimestamp"]);

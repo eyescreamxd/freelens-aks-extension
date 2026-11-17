@@ -107,6 +107,11 @@ describe("runHelper", () => {
     expect(Object.keys(proof)).toEqual(["proof"]);
   });
 
+  it("words an unverified peer neutrally, without blaming another program", () => {
+    expect(UNVERIFIED).not.toMatch(/another program/i);
+    expect(UNVERIFIED).toContain("Reconnect the cluster in Freelens");
+  });
+
   describe("against a listener that does not know the cluster key", () => {
     it.each([
       ["a forged token reply", { ok: true, status: { token: "FORGED" } }],
