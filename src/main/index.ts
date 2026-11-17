@@ -15,6 +15,7 @@ import { AksController, errorMessage } from "./controller";
 import { resolveCredentials } from "./credentials";
 import { DiscoveryService } from "./discovery";
 import { openEndpoint } from "./endpoint";
+import { execCommandFor } from "./exec-command";
 import { createHandlers, createUnavailableHandlers } from "./handlers";
 import { HelperServer, prepareEndpointDir } from "./helper-server";
 import { createMsalNetworkClient, hostFetch } from "./http";
@@ -190,11 +191,18 @@ export default class AksMain extends Main.LensExtension {
           getOverrides,
         });
         const writer = new KubeconfigWriter(path.join(folder, "kubeconfigs"));
+        const execCommand = execCommandFor({
+          execPath: process.execPath,
+          appImage: process.env.APPIMAGE,
+          tmpDir: os.tmpdir(),
+          platform: process.platform,
+        });
         const catalog = new AksCatalog({
           writer,
           exec: async () => {
+            if ("error" in execCommand) throw new Error(execCommand.error);
             if (endpoint === undefined) throw new Error("Credential endpoint is not running");
-            return { execPath: process.execPath, helperPath, endpoint, nonce };
+            return { execPath: execCommand.command, helperPath, endpoint, nonce };
           },
           usernameOf: (accountId) => controller.usernameOf(accountId),
           getInfo,
@@ -293,6 +301,16 @@ export default class AksMain extends Main.LensExtension {
           resolved.invalid ? INVALID_CLIENT_ID_NOTICE : undefined,
         ].filter((n) => n !== undefined);
         if (notices.length > 0) controller.update({ notice: notices.join("; ") });
+
+        if ("error" in execCommand) {
+          // No kubeconfig may name a command in the temporary folder: remove those an earlier run wrote. Every apply
+          // fails with the same error, which the status shows, so no cluster is published.
+          Common.logger.warn(`[AKS-CONNECTOR]: ${execCommand.error}`);
+          for (const { tenantId, clusterKey } of await writer.listKeys().catch(() => [])) {
+            await writer.remove(tenantId, clusterKey).catch(() => undefined);
+          }
+          controller.update({ error: execCommand.error });
+        }
 
         if (!alive()) return;
         this.addCatalogSource(CATALOG_SOURCE, catalog.entities);
