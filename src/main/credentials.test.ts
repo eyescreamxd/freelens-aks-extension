@@ -39,6 +39,19 @@ describe("resolveCredentials", () => {
     await expect(fs.access(path.join(folder, "credentials.json"))).rejects.toThrow();
   });
 
+  it("deletes moved-aside fallback files too when the host store wins", async () => {
+    await fs.writeFile(path.join(folder, "credentials.json.unreadable-20261117T102030456Z"), "enc");
+    await fs.writeFile(path.join(folder, "notes.txt"), "kept");
+    await resolveCredentials({
+      hostCredentials: { forExtension: () => ({}) as CredentialsLike },
+      extension: {},
+      safeStorage,
+      folder,
+      platform: "win32",
+    });
+    expect(await fs.readdir(folder)).toEqual(["notes.txt"]);
+  });
+
   it("works when no stale file exists", async () => {
     const r = await resolveCredentials({
       hostCredentials: { forExtension: () => ({}) as CredentialsLike },

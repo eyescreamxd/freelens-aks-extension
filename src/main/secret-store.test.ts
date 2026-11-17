@@ -235,6 +235,28 @@ describe("SecretStore admin cache ordering", () => {
   });
 });
 
+describe("SecretStore clearAll and quarantined files", () => {
+  it("purges quarantined credential files after deleting the keys", async () => {
+    const { creds, data } = createFake();
+    const order: string[] = [];
+    const purgeQuarantine = async () => {
+      order.push(`purge:${data.size}`);
+    };
+    const store = new SecretStore({ ...creds, purgeQuarantine });
+    await store.writeMsalCache("x");
+    await store.clearAll();
+    expect(order).toEqual(["purge:0"]);
+  });
+
+  it("clears a store that has no quarantine", async () => {
+    const { creds, data } = createFake();
+    const store = new SecretStore(creds);
+    await store.writeMsalCache("x");
+    await store.clearAll();
+    expect(data.size).toBe(0);
+  });
+});
+
 describe("SecretStore host behaviour", () => {
   it("delegates isAvailable to the host", async () => {
     const { creds } = createFake();

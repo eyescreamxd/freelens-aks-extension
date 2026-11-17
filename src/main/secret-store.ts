@@ -12,6 +12,8 @@ export interface CredentialsLike {
   set(key: string, value: string): Promise<void>;
   delete(key: string): Promise<void>;
   keys(): Promise<string[]>;
+  /** Deletes copies of the store that were moved aside as unreadable; they still hold encrypted secrets. */
+  purgeQuarantine?(): Promise<void>;
 }
 
 /** Max UTF-8 bytes per stored chunk (host limit is 64 KiB per value). */
@@ -144,6 +146,7 @@ export class SecretStore {
   clearAll(): Promise<void> {
     return this.enqueue(async () => {
       for (const key of await this.creds.keys()) await this.creds.delete(key);
+      await this.creds.purgeQuarantine?.();
     });
   }
 }

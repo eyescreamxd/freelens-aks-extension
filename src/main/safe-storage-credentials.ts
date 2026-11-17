@@ -103,6 +103,10 @@ export class SafeStorageCredentials implements CredentialsLike {
     });
   }
 
+  purgeQuarantine(): Promise<void> {
+    return this.enqueue(() => removeQuarantined(this.deps.filePath));
+  }
+
   /** Runs `task` after every earlier operation settled; a rejection never wedges the chain. */
   private enqueue<T>(task: () => Promise<T>): Promise<T> {
     const run = this.queue.then(task, task);
@@ -173,6 +177,25 @@ export class SafeStorageCredentials implements CredentialsLike {
       await fs.rm(temp, { force: true }).catch(() => undefined);
       throw new Error("Could not write the credentials file");
     }
+  }
+}
+
+/**
+ * Deletes the `<file>.unreadable-*` copies next to `filePath`. They hold every encrypted value the file had, so the
+ * last sign-out and a switch to the host store remove them like the file itself. Never names other files.
+ */
+export async function removeQuarantined(filePath: string): Promise<void> {
+  const dir = path.dirname(filePath);
+  const prefix = `${path.basename(filePath)}.unreadable-`;
+  let names: string[];
+  try {
+    names = await fs.readdir(dir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return;
+    throw new Error("Could not list the credentials folder");
+  }
+  for (const name of names) {
+    if (name.startsWith(prefix)) await fs.rm(path.join(dir, name), { force: true });
   }
 }
 

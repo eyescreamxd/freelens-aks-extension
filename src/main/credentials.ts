@@ -1,6 +1,6 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import { SafeStorageCredentials, type SafeStorageLike } from "./safe-storage-credentials";
+import { removeQuarantined, SafeStorageCredentials, type SafeStorageLike } from "./safe-storage-credentials";
 
 import type { CredentialsLike } from "./secret-store";
 
@@ -31,6 +31,7 @@ export async function resolveCredentials(deps: {
     } catch (error) {
       if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error;
     }
+    await removeQuarantined(filePath);
     return { credentials, source: "host" };
   }
   return {

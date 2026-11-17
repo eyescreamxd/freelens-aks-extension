@@ -223,6 +223,24 @@ describe("SafeStorageCredentials", () => {
       "non-string value": JSON.stringify({ version: 1, values: { k: 5 } }),
       "missing values": JSON.stringify({ version: 1 }),
     };
+    it("purgeQuarantine removes moved-aside files and keeps everything else", async () => {
+      const dirPath = path.dirname(filePath);
+      await fs.mkdir(dirPath, { recursive: true });
+      await fs.writeFile(filePath, "{not json");
+      const { c } = makeRecovering();
+      expect(await c.keys()).toEqual([]);
+      await fs.writeFile(path.join(dirPath, "credentials.json.unreadable-20200101T000000000Z"), "older");
+      await fs.writeFile(path.join(dirPath, "other.json"), "kept");
+      await c.set("k", "v");
+      await c.purgeQuarantine();
+      expect((await fs.readdir(dirPath)).sort()).toEqual(["credentials.json", "other.json"]);
+      expect(await c.get("k")).toBe("v");
+    });
+
+    it("purgeQuarantine works when the folder does not exist", async () => {
+      await expect(make().purgeQuarantine()).resolves.toBeUndefined();
+    });
+
     for (const [name, content] of Object.entries(cases)) {
       it(`moves the file aside and starts empty: ${name}`, async () => {
         await fs.mkdir(path.dirname(filePath), { recursive: true });
