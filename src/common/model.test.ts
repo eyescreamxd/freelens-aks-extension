@@ -64,6 +64,18 @@ describe("auth mode", () => {
     expect(selectAuthMode(cluster({ localAccountsDisabled: true }))).toBeUndefined();
   });
 
+  it("offers only admin without AAD when local accounts are allowed, and labels it admin", () => {
+    const c = cluster();
+    expect(availableModes(c)).toEqual(["admin"]);
+    expect(selectAuthMode(c, { mode: "entra" })).toBe("admin");
+    expect(authLabel(c)).toBe("admin");
+  });
+
+  it("labels a legacy AAD cluster admin", () => {
+    expect(authLabel(cluster({ aadLegacy: true }))).toBe("admin");
+    expect(authLabel(cluster({ aadLegacy: true }), { mode: "entra" })).toBe("admin");
+  });
+
   it("managed AAD with local accounts disabled is entra only", () => {
     expect(availableModes(cluster({ aadManaged: true, localAccountsDisabled: true }))).toEqual(["entra"]);
   });
