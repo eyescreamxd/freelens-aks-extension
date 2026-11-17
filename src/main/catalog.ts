@@ -49,18 +49,21 @@ export class AksCatalog {
     return run;
   }
 
+  /** Removes first, so a cluster that vanished goes even when the endpoint (exec) is unavailable for the writes. */
   private async applyNow(clusters: AksCluster[]): Promise<void> {
-    const exec = await this.deps.exec();
-    const wanted = new Set<string>();
+    const targets: Array<{ c: AksCluster; ep: ClusterEndpoint }> = [];
     for (const c of clusters) {
       const ep = this.endpointFor(c);
-      if (ep === undefined) continue; // nothing to connect to
-      wanted.add(c.key);
+      if (ep !== undefined) targets.push({ c, ep }); // else nothing to connect to
+    }
+    await this.removeAllBut(new Set(targets.map((t) => t.c.key)));
+    if (targets.length === 0) return;
+    const exec = await this.deps.exec();
+    for (const { c, ep } of targets) {
       await this.deps.writer.write(c.tenantId, c.key, buildExecKubeconfig(c.key, ep, exec));
       this.upsertEntity(c);
       this.known.set(c.key, c);
     }
-    await this.removeAllBut(wanted);
   }
 
   /** Removals come from the live entities as well as `known`, so a failed earlier apply cannot leak them. */

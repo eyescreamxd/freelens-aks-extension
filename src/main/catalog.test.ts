@@ -215,6 +215,26 @@ describe("AksCatalog", () => {
     expect(catalog.entities).toHaveLength(1);
   });
 
+  it("removes vanished clusters even when the credential endpoint is down", async () => {
+    const a = cluster("a");
+    const b = cluster("b");
+    let down = false;
+    const { catalog, writer } = setup({
+      exec: async () => {
+        if (down) throw new Error("Credential endpoint is not running");
+        return { execPath: "/node", helperPath: "/helper.mjs", endpoint: "ep", nonce: "n" };
+      },
+    });
+    await catalog.apply([a, b]);
+    down = true;
+    await expect(catalog.apply([a])).rejects.toThrow("Credential endpoint is not running");
+    expect(catalog.entities.map((e) => e.getId())).toEqual([a.key]);
+    expect(await writer.listKeys()).toEqual([{ tenantId: "t1", clusterKey: a.key }]);
+    // Nothing to write: the endpoint is not needed at all.
+    await expect(catalog.apply([])).resolves.toBeUndefined();
+    expect(catalog.entities).toHaveLength(0);
+  });
+
   it("clear() removes all entities and files", async () => {
     const a = cluster("a");
     const b = cluster("b");
