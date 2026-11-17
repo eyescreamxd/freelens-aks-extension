@@ -80,6 +80,30 @@ describe("createMsalNetworkClient", () => {
     }
   });
 
+  it("aborts a token POST after 30 seconds, which MSAL does not bound itself", async () => {
+    vi.useFakeTimers();
+    try {
+      let signal: AbortSignal | undefined;
+      const fetch = vi.fn(
+        (_url: string, init?: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            signal = init?.signal ?? undefined;
+            init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+          }),
+      );
+      const client = createMsalNetworkClient(asFetch(fetch));
+      const pending = client.sendPostRequestAsync("https://login.example/token", { body: "grant_type=x" });
+      const assertion = expect(pending).rejects.toMatchObject({ errorCode: "network_error" });
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await assertion;
+      expect(signal?.aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("rejects an unparsable body without echoing it", async () => {
     const fetch = vi.fn(async () => new Response("<html>SECRET</html>", { status: 200 }));
     const client = createMsalNetworkClient(asFetch(fetch));
