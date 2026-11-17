@@ -1,11 +1,22 @@
 /** Default public client ID (Azure CLI). */
 export const AZURE_CLI_CLIENT_ID = "04b07795-8ddb-461a-bbee-02f9e1bf7b46";
 
-const CLIENT_ID_PATTERN = /^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+const GUID_PATTERN = /^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+const CLUSTER_KEY_PATTERN = /^[0-9a-f]{64}$/;
 
 /** An Entra application (client) ID is a GUID. */
 export function isValidClientId(value: string): boolean {
-  return CLIENT_ID_PATTERN.test(value);
+  return GUID_PATTERN.test(value);
+}
+
+/** An Entra tenant ID is a GUID. */
+export function isTenantId(value: unknown): value is string {
+  return typeof value === "string" && GUID_PATTERN.test(value);
+}
+
+/** A cluster key: the lowercase hex SHA-256 of the lowercased resource ID. */
+export function isClusterKey(value: unknown): value is string {
+  return typeof value === "string" && CLUSTER_KEY_PATTERN.test(value);
 }
 
 /** The stored client ID if it is valid, else the default; `invalid` tells the caller to say so. */

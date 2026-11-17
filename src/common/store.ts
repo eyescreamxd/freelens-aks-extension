@@ -8,6 +8,7 @@ import {
   clampConcurrency,
   DEFAULT_CONCURRENCY,
 } from "./model";
+import { toClusterInfo, toClusters, toEndpointId, toStringList } from "./store-shape";
 
 export interface AksStoreModel {
   clientId: string;
@@ -47,16 +48,16 @@ export class AksStore extends Common.Store.ExtensionStore<AksStoreModel> {
     });
   }
 
+  /** The store file is user-writable: every value is checked on load, and an invalid entry is dropped. */
   fromStore(data: Partial<AksStoreModel>): void {
-    this.clientId = data.clientId ?? AZURE_CLI_CLIENT_ID;
-    // The store file is user-writable and has no UI for this value, so it is clamped on every load.
+    this.clientId = typeof data.clientId === "string" ? data.clientId : AZURE_CLI_CLIENT_ID;
     this.concurrency = clampConcurrency(data.concurrency);
-    this.accountOrder = data.accountOrder ?? [];
-    this.endpointId = data.endpointId;
-    this.clusters = data.clusters ?? {};
-    this.overrides = data.overrides ?? {};
-    this.clusterInfo = data.clusterInfo ?? {};
-    this.lastRefresh = data.lastRefresh;
+    this.accountOrder = toStringList(data.accountOrder);
+    this.endpointId = toEndpointId(data.endpointId);
+    this.clusters = toClusters(data.clusters);
+    this.overrides = typeof data.overrides === "object" && data.overrides !== null ? data.overrides : {};
+    this.clusterInfo = toClusterInfo(data.clusterInfo, this.clusters);
+    this.lastRefresh = typeof data.lastRefresh === "string" ? data.lastRefresh : undefined;
   }
 
   toJSON(): AksStoreModel {
@@ -76,8 +77,11 @@ export class AksStore extends Common.Store.ExtensionStore<AksStoreModel> {
     this.clientId = clientId;
   }
 
+  /** Also drops the cached info of clusters no longer listed, which a later listing fetches again. */
   @action setClusters(clusters: Record<string, AksCluster>): void {
     this.clusters = clusters;
+    const kept = Object.entries(this.clusterInfo).filter(([key]) => Object.hasOwn(clusters, key));
+    if (kept.length !== Object.keys(this.clusterInfo).length) this.clusterInfo = Object.fromEntries(kept);
   }
 
   @action setInfo(key: string, info: ClusterInfo): void {

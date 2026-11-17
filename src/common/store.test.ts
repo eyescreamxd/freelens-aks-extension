@@ -1,6 +1,42 @@
 import { describe, expect, it } from "vitest";
-import { AZURE_CLI_CLIENT_ID } from "./model";
+import { type AksCluster, AZURE_CLI_CLIENT_ID } from "./model";
 import { AksStore } from "./store";
+
+const KEY = "a".repeat(64);
+const OTHER = "b".repeat(64);
+const TENANT = "11111111-2222-3333-4444-555555555555";
+const CA = "Q0E=";
+
+function cluster(key: string, extra: Partial<AksCluster> = {}): AksCluster {
+  return {
+    key,
+    resourceId: "/subscriptions/s/resourceGroups/rg/providers/Microsoft.ContainerService/managedClusters/c",
+    name: "c",
+    tenantId: TENANT,
+    tenantName: "T",
+    subscriptionId: "s",
+    subscriptionName: "S",
+    resourceGroup: "rg",
+    location: "westeurope",
+    kubernetesVersion: "1.30.0",
+    powerState: "Running",
+    aadManaged: true,
+    aadLegacy: false,
+    azureRbac: false,
+    localAccountsDisabled: false,
+    privateCluster: false,
+    fqdn: "c.hcp.westeurope.azmk8s.io",
+    privateFqdn: "c.privatelink.westeurope.azmk8s.io",
+    accountIds: ["a"],
+    ...extra,
+  };
+}
+
+const loaded = (data: Record<string, unknown>): AksStore => {
+  const s = new AksStore();
+  s.fromStore(data);
+  return s;
+};
 
 describe("AksStore", () => {
   it("has the documented defaults", () => {
@@ -21,24 +57,98 @@ describe("AksStore", () => {
     const s = new AksStore();
     s.setAccountOrder(["a"]);
     s.setEndpointId("0123456789abcdef");
-    s.setInfo("k", { endpoints: { public: { server: "https://x:443", certificateAuthorityData: "Q0E=" } } });
-    s.setOverrides("k", { mode: "admin" });
+    s.setClusters({ [KEY]: cluster(KEY) });
+    s.setInfo(KEY, {
+      endpoints: { public: { server: "https://c.hcp.westeurope.azmk8s.io:443", certificateAuthorityData: CA } },
+    });
+    s.setOverrides(KEY, { mode: "admin" });
     s.setLastRefresh("2026-11-17T00:00:00Z");
     const json = s.toJSON();
     const t = new AksStore();
     t.fromStore(json);
     expect(t.toJSON()).toEqual(json);
-    s.setOverrides("k", undefined);
+    s.setOverrides(KEY, undefined);
     expect(s.overrides).toEqual({});
+  });
+
+  it("drops the cached info of clusters a new list no longer has", () => {
+    const s = new AksStore();
+    s.setClusters({ [KEY]: cluster(KEY), [OTHER]: cluster(OTHER) });
+    s.setInfo(KEY, { endpoints: {}, error: "no access" });
+    s.setInfo(OTHER, { endpoints: {}, error: "no access" });
+    s.setClusters({ [OTHER]: cluster(OTHER) });
+    expect(Object.keys(s.clusterInfo)).toEqual([OTHER]);
   });
 });
 
-describe("AksStore concurrency", () => {
-  it("clamps a stored value that is out of range or not a number", () => {
-    const s = new AksStore();
-    s.fromStore({ concurrency: Number.NaN });
-    expect(s.concurrency).toBe(4);
-    s.fromStore({ concurrency: 99 });
-    expect(s.concurrency).toBe(16);
+describe("AksStore load checks", () => {
+  it("clamps a stored concurrency that is out of range or not a number", () => {
+    expect(loaded({ concurrency: Number.NaN }).concurrency).toBe(4);
+    expect(loaded({ concurrency: 99 }).concurrency).toBe(16);
+  });
+
+  it.each(["0123456789ABCDEF", "0123", "../../etc", 5, null])("drops the endpoint ID %s", (endpointId) => {
+    expect(loaded({ endpointId }).endpointId).toBeUndefined();
+  });
+
+  it("keeps a valid endpoint ID", () => {
+    expect(loaded({ endpointId: "0123456789abcdef" }).endpointId).toBe("0123456789abcdef");
+  });
+
+  it.each([
+    ["a key that is not 64 hex", { k: { ...cluster("k") } }],
+    ["a key that differs from the entry's", { [KEY]: cluster(OTHER) }],
+    ["a tenant that is not a GUID", { [KEY]: cluster(KEY, { tenantId: "../x" }) }],
+    ["an fqdn that is not a host name", { [KEY]: cluster(KEY, { fqdn: "evil.example/x" }) }],
+    ["no accounts", { [KEY]: cluster(KEY, { accountIds: [] }) }],
+    ["a missing field", { [KEY]: { ...cluster(KEY), name: undefined } }],
+    ["an unknown power state", { [KEY]: { ...cluster(KEY), powerState: "On" } }],
+    ["not an object", { [KEY]: "x" }],
+  ])("drops a cluster with %s", (_name, clusters) => {
+    expect(loaded({ clusters }).clusters).toEqual({});
+  });
+
+  const info = (server: string, certificateAuthorityData = CA) => ({
+    endpoints: { public: { server, certificateAuthorityData } },
+  });
+
+  it("keeps https endpoints on the cluster's own hosts", () => {
+    const s = loaded({
+      clusters: { [KEY]: cluster(KEY) },
+      clusterInfo: {
+        [KEY]: {
+          endpoints: {
+            public: { server: "https://C.hcp.westeurope.azmk8s.io:443", certificateAuthorityData: CA },
+            private: { server: "https://c.privatelink.westeurope.azmk8s.io:443", certificateAuthorityData: CA },
+          },
+        },
+      },
+    });
+    expect(Object.keys(s.clusterInfo[KEY].endpoints)).toEqual(["public", "private"]);
+  });
+
+  it.each([
+    ["an http server", info("http://c.hcp.westeurope.azmk8s.io:443")],
+    ["another host", info("https://evil.example:443")],
+    ["userinfo", info("https://u:p@c.hcp.westeurope.azmk8s.io:443")],
+    ["a path", info("https://c.hcp.westeurope.azmk8s.io:443/x")],
+    ["no CA", info("https://c.hcp.westeurope.azmk8s.io:443", "")],
+    ["no URL", info("not a url")],
+  ])("drops cluster info whose only endpoint has %s, so it is fetched again", (_name, entry) => {
+    expect(loaded({ clusters: { [KEY]: cluster(KEY) }, clusterInfo: { [KEY]: entry } }).clusterInfo).toEqual({});
+  });
+
+  it("keeps an info error, bounded, and drops info of clusters not stored", () => {
+    const s = loaded({
+      clusters: { [KEY]: cluster(KEY) },
+      clusterInfo: { [KEY]: { endpoints: {}, error: "x".repeat(1000) }, [OTHER]: { endpoints: {}, error: "e" } },
+    });
+    expect(Object.keys(s.clusterInfo)).toEqual([KEY]);
+    expect(s.clusterInfo[KEY].error).toHaveLength(300);
+  });
+
+  it("drops account order entries that are not strings", () => {
+    expect(loaded({ accountOrder: ["a", 5, null, "b"] }).accountOrder).toEqual(["a", "b"]);
+    expect(loaded({ accountOrder: "a" }).accountOrder).toEqual([]);
   });
 });
