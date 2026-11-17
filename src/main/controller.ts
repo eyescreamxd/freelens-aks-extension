@@ -73,6 +73,8 @@ export interface ControllerDeps {
    * that saw them no longer sees (the cached secret may have come from it).
    */
   onClustersRemoved?: (keys: string[]) => Promise<void>;
+  /** Decides whether file names compare case-insensitively (Windows, macOS). Default: the running platform. */
+  platform?: NodeJS.Platform;
   now?: () => Date;
 }
 
@@ -233,9 +235,14 @@ export class AksController {
   /** Removes every file that is not the one of a stored cluster: its key under its own tenant. */
   async cleanupOrphans(): Promise<void> {
     const known = this.deps.store.clusters;
+    const platform = this.deps.platform ?? process.platform;
+    const fold = (s: string): string => (platform === "win32" || platform === "darwin" ? s.toLowerCase() : s);
     for (const { tenantId, clusterKey } of await this.deps.writer.listKeys()) {
       const owner = Object.hasOwn(known, clusterKey) ? known[clusterKey] : undefined;
-      if (owner?.tenantId !== tenantId) await this.deps.writer.remove(tenantId, clusterKey);
+      // On a case-insensitive file system, removing another spelling of the owner's tenant would delete its file.
+      if (owner === undefined || fold(owner.tenantId) !== fold(tenantId)) {
+        await this.deps.writer.remove(tenantId, clusterKey);
+      }
     }
   }
 

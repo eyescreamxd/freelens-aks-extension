@@ -45,7 +45,7 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-function setup(results: Array<Promise<DiscoveryResult> | DiscoveryResult> = []) {
+function setup(results: Array<Promise<DiscoveryResult> | DiscoveryResult> = [], platform?: NodeJS.Platform) {
   const store = {
     clusters: {} as Record<string, AksCluster>,
     lastRefresh: undefined as string | undefined,
@@ -90,6 +90,7 @@ function setup(results: Array<Promise<DiscoveryResult> | DiscoveryResult> = []) 
     writer,
     store,
     onClustersRemoved,
+    platform,
     now: () => new Date("2026-11-17T10:00:00Z"),
     initial: { storage: "available", storageSource: "host", helper: "ok", endpoint: "ok" },
   });
@@ -164,6 +165,26 @@ describe("AksController.refresh", () => {
     await controller.refresh();
     expect(writer.remove).toHaveBeenCalledTimes(1);
     expect(writer.remove).toHaveBeenCalledWith("t2", "k1");
+  });
+
+  it("keeps the file of a stored cluster whose tenant differs only in case on a case-insensitive file system", async () => {
+    const lower = "abcdef00-0000-0000-0000-000000000000";
+    for (const platform of ["darwin", "win32"] as const) {
+      const { controller, store, files, writer } = setup([], platform);
+      store.clusters = { k1: cluster("k1", lower) };
+      files.push({ tenantId: lower.toUpperCase(), clusterKey: "k1" });
+      await controller.cleanupOrphans();
+      expect(writer.remove).not.toHaveBeenCalled();
+    }
+  });
+
+  it("removes that file on a case-sensitive file system", async () => {
+    const lower = "abcdef00-0000-0000-0000-000000000000";
+    const { controller, store, files, writer } = setup([], "linux");
+    store.clusters = { k1: cluster("k1", lower) };
+    files.push({ tenantId: lower.toUpperCase(), clusterKey: "k1" });
+    await controller.cleanupOrphans();
+    expect(writer.remove).toHaveBeenCalledWith(lower.toUpperCase(), "k1");
   });
 
   it("applyAll applies the stored clusters and then removes orphans", async () => {

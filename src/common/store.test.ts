@@ -92,6 +92,13 @@ describe("AksStore load checks", () => {
     expect(loaded({ endpointId }).endpointId).toBeUndefined();
   });
 
+  it("stores a cluster's tenant ID in lowercase", () => {
+    const upper = "ABCDEF00-0000-0000-0000-000000000000";
+    expect(loaded({ clusters: { [KEY]: cluster(KEY, { tenantId: upper }) } }).clusters[KEY].tenantId).toBe(
+      upper.toLowerCase(),
+    );
+  });
+
   it("keeps a valid endpoint ID", () => {
     expect(loaded({ endpointId: "0123456789abcdef" }).endpointId).toBe("0123456789abcdef");
   });

@@ -49,7 +49,8 @@ export function toClusters(value: unknown): Record<string, AksCluster> {
   for (const [key, c] of Object.entries(value)) {
     if (!isCluster(key, c)) continue;
     const display = Object.fromEntries(DISPLAY_STRINGS.map((f) => [f, isString(c[f]) ? c[f] : ""]));
-    out[key] = { ...c, ...display } as unknown as AksCluster;
+    // Discovery stores tenant IDs in lowercase; a hand-edited file may not.
+    out[key] = { ...c, ...display, tenantId: (c.tenantId as string).toLowerCase() } as unknown as AksCluster;
   }
   return out;
 }

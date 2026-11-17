@@ -228,6 +228,7 @@ export default class AksMain extends Main.LensExtension {
           writer,
           store,
           initial: { storage: "available", storageSource: source, helper: "checking", endpoint: "stopped" },
+          platform: process.platform,
           onClustersRemoved: async (keys) => {
             for (const key of keys) await broker.resetAdmin(key);
           },

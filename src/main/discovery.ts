@@ -108,9 +108,11 @@ export class DiscoveryService {
       gaps.push({ accountId: acc.accountId });
       return { account, clusters, gaps };
     }
-    for (const t of tenants) {
+    for (const listed of tenants) {
       // ARM content is data: a tenant ID that is not a plain segment would reach URLs and file paths.
-      if (!isTenantId(t.tenantId)) continue;
+      if (!isTenantId(listed.tenantId)) continue;
+      // One spelling everywhere: on a case-insensitive file system two spellings would name the same kubeconfig.
+      const t = { ...listed, tenantId: listed.tenantId.toLowerCase() };
       const status: TenantStatus = { tenantId: t.tenantId, displayName: t.displayName ?? "", state: "ok" };
       account.tenants.push(status);
       let subs;

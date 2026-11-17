@@ -189,6 +189,20 @@ describe("DiscoveryService", () => {
   const one = (props: Record<string, unknown> = {}, cred: { user?: CredFn; admin?: CredFn } = {}) =>
     fakeArm({ tenants: [T1], subs: { [G1]: [sub(G1, "s1")] }, clusters: { s1: [mc("s1", "rg", "a", props)] } }, cred);
 
+  it("lowercases a tenant ID that ARM sends in uppercase", async () => {
+    const upper = G1.replace(/1/g, "A").toUpperCase();
+    const arm = fakeArm({
+      tenants: [{ tenantId: upper, displayName: "T" }],
+      subs: { [upper.toLowerCase()]: [sub(upper.toLowerCase(), "s1")] },
+      clusters: { s1: [mc("s1", "rg", "a")] },
+    });
+    const { svc } = setup({ a: arm });
+    const r = await svc.refresh();
+    expect(r.clusters.map((c) => c.tenantId)).toEqual([upper.toLowerCase()]);
+    expect(r.accounts[0].tenants.map((t) => t.tenantId)).toEqual([upper.toLowerCase()]);
+    expect(arm.listSubscriptions).toHaveBeenCalledWith(upper.toLowerCase());
+  });
+
   it("fetches credentials once for a new cluster and not on a second refresh", async () => {
     const arm = one();
     const { svc, setInfo, info } = setup({ a: arm });
