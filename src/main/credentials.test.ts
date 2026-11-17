@@ -13,6 +13,15 @@ const safeStorage: SafeStorageLike = {
   decryptString: (b) => b.toString(),
 };
 
+/** A host store with nothing in it. */
+const emptyHost = (): CredentialsLike => ({
+  isAvailable: async () => true,
+  get: async () => undefined,
+  set: async () => undefined,
+  delete: async () => undefined,
+  keys: async () => [],
+});
+
 let folder: string;
 beforeEach(async () => {
   folder = await fs.mkdtemp(path.join(os.tmpdir(), "resolve-"));
@@ -23,7 +32,7 @@ afterEach(async () => {
 
 describe("resolveCredentials", () => {
   it("prefers the host store and deletes a stale credentials.json", async () => {
-    const hostStore = {} as CredentialsLike;
+    const hostStore = emptyHost();
     const extension = {};
     const forExtension = vi.fn(() => hostStore);
     await fs.writeFile(path.join(folder, "credentials.json"), "{}");
@@ -44,7 +53,7 @@ describe("resolveCredentials", () => {
     await fs.writeFile(path.join(folder, ".credentials.0123456789abcdef.tmp"), "enc");
     await fs.writeFile(path.join(folder, "notes.txt"), "kept");
     await resolveCredentials({
-      hostCredentials: { forExtension: () => ({}) as CredentialsLike },
+      hostCredentials: { forExtension: emptyHost },
       extension: {},
       safeStorage,
       folder,
@@ -54,7 +63,7 @@ describe("resolveCredentials", () => {
   });
 
   it("resolves to the host store even when the moved-aside files cannot be listed", async () => {
-    const hostStore = {} as CredentialsLike;
+    const hostStore = emptyHost();
     const spy = vi
       .spyOn(fs, "readdir")
       .mockRejectedValueOnce(Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" }));
@@ -72,9 +81,75 @@ describe("resolveCredentials", () => {
     }
   });
 
+  describe("switching back to the host store", () => {
+    const hostWith = (initial: Record<string, string>, available = true) => {
+      const data = new Map(Object.entries(initial));
+      const store: CredentialsLike = {
+        isAvailable: async () => available,
+        get: async (k) => data.get(k),
+        set: async (k, v) => {
+          data.set(k, v);
+        },
+        delete: async (k) => {
+          data.delete(k);
+        },
+        keys: async () => [...data.keys()],
+      };
+      return { store, data };
+    };
+    const resolveWith = (store: CredentialsLike) =>
+      resolveCredentials({
+        hostCredentials: { forExtension: () => store },
+        extension: {},
+        safeStorage,
+        folder,
+        platform: "win32",
+      });
+
+    for (const name of [
+      "credentials.json",
+      "credentials.json.unreadable-20261117T102030456Z",
+      ".credentials.0123456789abcdef.tmp",
+    ]) {
+      it(`clears the host store first when ${name} exists`, async () => {
+        await fs.writeFile(path.join(folder, name), "enc");
+        const { store, data } = hostWith({ "msal.cache.0": "stale", "helper.nonce": "old" });
+        expect((await resolveWith(store)).source).toBe("host");
+        expect(data.size).toBe(0);
+        expect(await fs.readdir(folder)).toEqual([]);
+      });
+    }
+
+    it("keeps the host store when no fallback file exists", async () => {
+      const { store, data } = hostWith({ "msal.cache.0": "current" });
+      await resolveWith(store);
+      expect([...data.keys()]).toEqual(["msal.cache.0"]);
+    });
+
+    it("keeps the fallback file and fails with a fixed error when the host store cannot be cleared", async () => {
+      await fs.writeFile(path.join(folder, "credentials.json"), "enc");
+      const { store } = hostWith({ k: "v" });
+      store.delete = async () => {
+        throw new Error("keychain SECRET");
+      };
+      await expect(resolveWith(store)).rejects.toThrow(/^Could not clear the host credential store$/);
+      expect(await fs.readdir(folder)).toEqual(["credentials.json"]);
+    });
+
+    it("does not touch an unavailable host store", async () => {
+      await fs.writeFile(path.join(folder, "credentials.json"), "enc");
+      const { store } = hostWith({}, false);
+      store.keys = async () => {
+        throw new Error("unavailable");
+      };
+      expect((await resolveWith(store)).source).toBe("host");
+      expect(await fs.readdir(folder)).toEqual([]);
+    });
+  });
+
   it("works when no stale file exists", async () => {
     const r = await resolveCredentials({
-      hostCredentials: { forExtension: () => ({}) as CredentialsLike },
+      hostCredentials: { forExtension: emptyHost },
       extension: {},
       safeStorage,
       folder,
@@ -91,7 +166,7 @@ describe("resolveCredentials", () => {
     }
     const r = await resolveCredentials({ extension: {}, safeStorage, folder, platform: "win32" });
     await r.credentials.set("k", "v");
-    expect(JSON.parse(await fs.readFile(path.join(folder, "credentials.json"), "utf8")).version).toBe(1);
+    expect(JSON.parse(await fs.readFile(path.join(folder, "credentials.json"), "utf8")).version).toBe(2);
   });
 
   it("reports a moved-aside fallback file through onRecovered", async () => {

@@ -1,6 +1,11 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import { removeQuarantined, SafeStorageCredentials, type SafeStorageLike } from "./safe-storage-credentials";
+import {
+  FALLBACK_TEMP,
+  removeQuarantined,
+  SafeStorageCredentials,
+  type SafeStorageLike,
+} from "./safe-storage-credentials";
 
 import type { CredentialsLike } from "./secret-store";
 
@@ -26,6 +31,11 @@ export async function resolveCredentials(deps: {
   const host = deps.hostCredentials;
   if (typeof host?.forExtension === "function") {
     const credentials = host.forExtension(deps.extension);
+    if (await hasFallbackFiles(filePath)) {
+      // The fallback store was in use since the host store was last used (a host without Credentials in between):
+      // whatever the host store still holds is from before then, and a sign-out since may have meant to remove it.
+      await clearStore(credentials);
+    }
     try {
       await fs.rm(filePath, { force: true });
     } catch (error) {
@@ -44,4 +54,25 @@ export async function resolveCredentials(deps: {
     }),
     source: "safeStorage",
   };
+}
+
+/** Whether `credentials.json`, a moved-aside copy or a write temp of it exists; a listing failure counts as yes. */
+async function hasFallbackFiles(filePath: string): Promise<boolean> {
+  const base = path.basename(filePath);
+  try {
+    const names = await fs.readdir(path.dirname(filePath));
+    return names.some((n) => n === base || n.startsWith(`${base}.unreadable-`) || FALLBACK_TEMP.test(n));
+  } catch (error) {
+    return (error as NodeJS.ErrnoException)?.code !== "ENOENT";
+  }
+}
+
+/** Deletes every key of an available store; an unavailable one holds nothing. Fails with a fixed message. */
+async function clearStore(credentials: CredentialsLike): Promise<void> {
+  try {
+    if (!(await credentials.isAvailable())) return;
+    for (const key of await credentials.keys()) await credentials.delete(key);
+  } catch {
+    throw new Error("Could not clear the host credential store");
+  }
 }
