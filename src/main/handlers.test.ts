@@ -144,6 +144,16 @@ describe("createHandlers", () => {
     expect(deps.discovery.refreshClusterConfig).toHaveBeenCalledWith(deps.store.clusters.k1);
   });
 
+  it("refreshCluster reports a failed credential call and marks needs-sign-in", async () => {
+    const { handlers, deps, calls } = setup();
+    deps.discovery.refreshClusterConfig.mockRejectedValueOnce(new NeedsSignInError({ accountId: "a", tenantId: "t1" }));
+    const result = await handlers.refreshCluster("k1");
+    expect(result.ok).toBe(false);
+    expect(deps.controller.markNeedsSignIn).toHaveBeenCalledWith("a", "t1");
+    expect(calls).not.toContain("applyAll");
+    expect(calls).toContain("resetAdmin");
+  });
+
   it("refreshCluster rejects an unknown key without side effects", async () => {
     const { handlers, calls } = setup();
     await expect(handlers.refreshCluster("nope")).resolves.toEqual({ ok: false, error: "Unknown cluster" });

@@ -330,6 +330,30 @@ describe("DiscoveryService", () => {
     expect(peak).toBe(2);
   });
 
+  it("refreshClusterConfig fails on a 500, a network error or a sign-in request; refresh() stays quiet", async () => {
+    const failures = [
+      new ArmError("ARM POST x failed: 500", 500),
+      new ArmError("ARM POST x failed: network error", 0),
+      new NeedsSignInError({ accountId: "a", tenantId: "t1" }),
+    ];
+    for (const failure of failures) {
+      const arm = one({}, { user: async () => Promise.reject(failure) });
+      const { svc, setInfo } = setup({ a: arm });
+      const { clusters } = await svc.refresh();
+      expect(setInfo).not.toHaveBeenCalled();
+      await expect(svc.refreshClusterConfig(clusters[0])).rejects.toBe(failure);
+      expect(setInfo).not.toHaveBeenCalled();
+    }
+  });
+
+  it("refreshClusterConfig fails when the admin fallback fails for a reason other than access", async () => {
+    const failure = new ArmError("ARM POST x failed: 503", 503);
+    const arm = one({ aadProfile: undefined }, { user: forbidden, admin: async () => Promise.reject(failure) });
+    const { svc } = setup({ a: arm });
+    const { clusters } = await svc.refresh();
+    await expect(svc.refreshClusterConfig(clusters[0])).rejects.toBe(failure);
+  });
+
   it("refreshClusterConfig calls the credential API even when the cache holds an error", async () => {
     const arm = one();
     const { svc, info } = setup({ a: arm });

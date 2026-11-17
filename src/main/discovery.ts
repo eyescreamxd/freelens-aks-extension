@@ -81,9 +81,12 @@ export class DiscoveryService {
     return { clusters, accounts: perAccount.map((p) => p.account), incomplete };
   }
 
-  /** Forces a fresh listClusterUserCredential, ignoring cached endpoints and errors. */
+  /**
+   * Forces a fresh listClusterUserCredential, ignoring cached endpoints and errors. Unlike a refresh, it fails on a
+   * transient error or a sign-in request, so the user is not told the config was refreshed when it was not.
+   */
   refreshClusterConfig(c: AksCluster): Promise<void> {
-    return this.fetchConfig(c);
+    return this.fetchConfig(c, true);
   }
 
   private async listAccount(
@@ -136,7 +139,8 @@ export class DiscoveryService {
   }
 
   /** Fetches server and CA once. Only the endpoint of the response is kept; secrets are dropped. */
-  private async fetchConfig(c: AksCluster): Promise<void> {
+  /** `strict`: rethrow failures other than a denial instead of leaving the cluster for the next refresh. */
+  private async fetchConfig(c: AksCluster, strict = false): Promise<void> {
     const overrides = this.deps.getOverrides(c.key);
     const kind = selectServerKind(c, overrides) ?? "public";
     const arm = this.deps.armFor(c.accountIds[0]);
@@ -148,14 +152,20 @@ export class DiscoveryService {
       store(await arm.listUserCredential(c.tenantId, c.resourceId, kind));
       return;
     } catch (e) {
-      if (!isDenied(e)) return; // transient or unparsable: cache nothing, retry on next refresh
+      if (!isDenied(e)) {
+        if (strict) throw e;
+        return; // transient or unparsable: cache nothing, retry on next refresh
+      }
     }
     if (selectAuthMode(c, overrides) === "admin") {
       try {
         store(await arm.listAdminCredential(c.tenantId, c.resourceId, kind));
         return;
       } catch (e) {
-        if (!isDenied(e)) return;
+        if (!isDenied(e)) {
+          if (strict) throw e;
+          return;
+        }
       }
     }
     this.deps.setInfo(c.key, { endpoints: {}, error: NO_ACCESS });
