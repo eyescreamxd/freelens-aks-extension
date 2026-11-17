@@ -6,7 +6,7 @@ import { safeStorage, shell } from "electron";
 import { type AksStatus, IPC } from "../common/ipc";
 import { clampConcurrency, resolveClientId } from "../common/model";
 import { AksStore } from "../common/store";
-import { guardActivation, settleWithin } from "./activation";
+import { deactivateServices, guardActivation, type StoppableServices } from "./activation";
 import { ArmClient } from "./arm-client";
 import { ARM_SCOPE, AuthService } from "./auth";
 import { CredentialBroker } from "./broker";
@@ -66,31 +66,29 @@ async function prepareHelper(helperPath: string): Promise<AksStatus["helper"]> {
   }
 }
 
-/** What deactivation stops and waits for. */
-interface Services {
-  controller: AksController;
-  broker: CredentialBroker;
-  catalog: AksCatalog;
-  secrets: SecretStore;
-}
-
 export default class AksMain extends Main.LensExtension {
   private server: HelperServer | undefined;
   private catalogAdded = false;
   private active = false;
+  /** Bumped by every activation, so a late step of an earlier one sees that it is no longer current. */
+  private activations = 0;
   private disposeStatus: (() => void) | undefined;
   private activation: Promise<void> | undefined;
-  private services: Services | undefined;
+  private services: StoppableServices | undefined;
 
   onActivate(): Promise<void> {
     this.active = true;
-    const run = this.activateServices();
+    const id = ++this.activations;
+    const run = this.activateServices(() => this.active && this.activations === id);
     this.activation = run;
     return run;
   }
 
-  /** Never rejects: whatever fails, the IPC handlers are registered and the status says what went wrong. */
-  private async activateServices(): Promise<void> {
+  /**
+   * Never rejects: whatever fails, the IPC handlers are registered and the status says what went wrong. `alive` turns
+   * false on deactivation; a setup still running then (a keychain prompt, say) binds nothing and starts nothing.
+   */
+  private async activateServices(alive: () => boolean): Promise<void> {
     const ipc = AksIpc.createInstance(this);
     const handle = (channel: string, handler: (event: unknown, ...args: unknown[]) => Promise<unknown>): void =>
       ipc.handle(channel, handler);
@@ -102,6 +100,7 @@ export default class AksMain extends Main.LensExtension {
         broadcast: (status) => ipc.broadcast(IPC.statusChanged, status),
         log: (message) => Common.logger.warn(message),
         source: () => source,
+        isActive: alive,
       },
       async (bind) => {
         const folder = await this.getExtensionFileFolder();
@@ -219,9 +218,6 @@ export default class AksMain extends Main.LensExtension {
           getInfo,
           onNeedsSignIn: (accountId, tenantId) => controller.markNeedsSignIn(accountId, tenantId),
         });
-        this.services = { controller, broker, catalog, secrets };
-
-        this.disposeStatus = controller.onChange((status) => ipc.broadcast(IPC.statusChanged, status));
         bind(
           createHandlers({
             controller,
@@ -237,6 +233,8 @@ export default class AksMain extends Main.LensExtension {
             forgetAccount: (accountId) => armClients.delete(accountId),
           }),
         );
+        this.services = { controller, broker, catalog, secrets };
+        this.disposeStatus = controller.onChange((status) => ipc.broadcast(IPC.statusChanged, status));
 
         controller.update({ helper: await prepareHelper(helperPath) });
 
@@ -261,7 +259,7 @@ export default class AksMain extends Main.LensExtension {
                   controller.update({ endpoint: "failed", error: "Credential endpoint could not be reopened" }),
               }),
           });
-          if (!this.active) {
+          if (!alive()) {
             // Deactivated while starting: do not leave a credential server behind.
             await opened.server.stop();
             return;
@@ -283,7 +281,7 @@ export default class AksMain extends Main.LensExtension {
         ].filter((n) => n !== undefined);
         if (notices.length > 0) controller.update({ notice: notices.join("; ") });
 
-        if (!this.active) return;
+        if (!alive()) return;
         this.addCatalogSource(CATALOG_SOURCE, catalog.entities);
         this.catalogAdded = true;
 
@@ -302,28 +300,19 @@ export default class AksMain extends Main.LensExtension {
 
   async onDeactivate(): Promise<void> {
     this.active = false;
-    const deadline = Date.now() + DRAIN_MS;
-    const left = (): number => Math.max(0, deadline - Date.now());
     this.disposeStatus?.();
     this.disposeStatus = undefined;
-    // Activation first, so everything it started is known below and stopped too.
-    if (this.activation) await settleWithin([this.activation], left());
-    const services = this.services;
-    this.services = undefined;
-    // No refresh starts or publishes any more, and no admin fetch in flight stores its result.
-    services?.controller.dispose();
-    services?.broker.invalidateAll();
-    const server = this.server;
-    this.server = undefined;
-    await server?.stop();
-    if (services) {
-      // The next instance has its own queues: let this one's catalog and secret writes finish before it starts.
-      const drained = await settleWithin(
-        [services.controller.exclusive(async () => undefined), services.catalog.drain(), services.secrets.drain()],
-        left(),
-      );
-      if (!drained) Common.logger.warn("[AKS-CONNECTOR]: background work did not finish before deactivation");
-    }
+    await deactivateServices({
+      activation: this.activation,
+      take: () => {
+        const taken = { services: this.services, server: this.server };
+        this.services = undefined;
+        this.server = undefined;
+        return taken;
+      },
+      deadlineMs: DRAIN_MS,
+      log: (message) => Common.logger.warn(message),
+    });
     if (this.catalogAdded) this.removeCatalogSource(CATALOG_SOURCE);
     this.catalogAdded = false;
     // The host removes the IPC handlers with its disposers right after this. Kubeconfig files stay, so connected

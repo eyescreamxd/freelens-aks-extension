@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { type AksStatus, IPC } from "../common/ipc";
-import { guardActivation, settleWithin } from "./activation";
+import { deactivateServices, guardActivation, settleWithin } from "./activation";
 import { createUnavailableHandlers } from "./handlers";
 
 function harness() {
@@ -58,6 +58,46 @@ describe("guardActivation", () => {
     expect(h.log).toHaveBeenCalledWith(expect.stringContaining("late"));
   });
 
+  it("binds nothing when the extension was deactivated before setup got to binding", async () => {
+    const h = harness();
+    let active = true;
+    let reachedAfterBind = false;
+    const status: AksStatus = {
+      storage: "available",
+      helper: "ok",
+      endpoint: "ok",
+      accounts: [],
+      refreshing: false,
+      signingIn: false,
+    };
+    await guardActivation(
+      { handle: h.handle, broadcast: h.broadcast, log: h.log, isActive: () => active },
+      async (bind) => {
+        // A keychain prompt outlasts the deactivation deadline; the host has already disposed of the IPC.
+        active = false;
+        bind(createUnavailableHandlers(() => status));
+        reachedAfterBind = true;
+      },
+    );
+    expect(h.handle).not.toHaveBeenCalled();
+    expect(h.broadcast).not.toHaveBeenCalled();
+    expect(reachedAfterBind).toBe(false);
+  });
+
+  it("binds no fallback handlers when setup fails after a deactivation", async () => {
+    const h = harness();
+    let active = true;
+    await guardActivation(
+      { handle: h.handle, broadcast: h.broadcast, log: h.log, isActive: () => active },
+      async () => {
+        active = false;
+        throw new Error("Could not decrypt a credential");
+      },
+    );
+    expect(h.handle).not.toHaveBeenCalled();
+    expect(h.broadcast).not.toHaveBeenCalled();
+  });
+
   it("resolves quietly when setup succeeds", async () => {
     const h = harness();
     await guardActivation({ handle: h.handle, broadcast: h.broadcast, log: h.log }, async () => undefined);
@@ -80,5 +120,74 @@ describe("settleWithin", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("deactivateServices", () => {
+  function services(calls: string[]) {
+    return {
+      controller: {
+        dispose: () => void calls.push("dispose"),
+        exclusive: async <T>(task: () => Promise<T>): Promise<T> => {
+          calls.push("exclusive");
+          return task();
+        },
+      },
+      broker: { invalidateAll: () => void calls.push("invalidateAll") },
+      catalog: { drain: async () => void calls.push("catalog.drain") },
+      secrets: { drain: async () => void calls.push("secrets.drain") },
+    };
+  }
+
+  it("stops everything in order once activation settled", async () => {
+    const calls: string[] = [];
+    const log = vi.fn();
+    await deactivateServices({
+      activation: Promise.resolve(),
+      take: () => ({ services: services(calls), server: { stop: async () => void calls.push("stop") } }),
+      deadlineMs: 1000,
+      log,
+    });
+    expect(calls).toEqual(["dispose", "invalidateAll", "stop", "exclusive", "catalog.drain", "secrets.drain"]);
+    expect(log).not.toHaveBeenCalled();
+  });
+
+  it("bounds a server stop that never finishes by the shared deadline", async () => {
+    vi.useFakeTimers();
+    try {
+      const calls: string[] = [];
+      const log = vi.fn();
+      let settled = false;
+      const pending = deactivateServices({
+        activation: Promise.resolve(),
+        take: () => ({ services: services(calls), server: { stop: () => new Promise<void>(() => undefined) } }),
+        deadlineMs: 8000,
+        log,
+      }).then(() => {
+        settled = true;
+      });
+      await vi.advanceTimersByTimeAsync(8000);
+      expect(settled).toBe(true);
+      await pending;
+      expect(log).toHaveBeenCalledWith(expect.stringContaining("did not finish"));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reads the services only after the activation settled or ran out of time", async () => {
+    const calls: string[] = [];
+    let finish!: () => void;
+    const activation = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const take = vi.fn(() => ({ services: services(calls) }));
+    const pending = deactivateServices({ activation, take, deadlineMs: 1000, log: vi.fn() });
+    await new Promise((r) => setTimeout(r, 5));
+    expect(take).not.toHaveBeenCalled();
+    finish();
+    await pending;
+    expect(take).toHaveBeenCalledTimes(1);
+    expect(calls[0]).toBe("dispose");
   });
 });
