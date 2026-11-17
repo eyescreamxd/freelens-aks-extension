@@ -58,6 +58,16 @@ export function selfTestHelper(
   });
 }
 
+/** Self-tests the command kubeconfigs will run; false without spawning when there is none. */
+export function selfTestCommand(
+  execCommand: { command: string } | { error: string },
+  helperPath: string,
+  spawn: typeof child_process.spawn = child_process.spawn,
+): Promise<boolean> {
+  if ("error" in execCommand) return Promise.resolve(false);
+  return selfTestHelper(execCommand.command, helperPath, spawn);
+}
+
 async function readIfExists(path: string): Promise<Buffer | undefined> {
   try {
     return await readFile(path);

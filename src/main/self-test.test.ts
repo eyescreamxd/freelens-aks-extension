@@ -3,7 +3,7 @@ import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { installHelper, removeObsoleteHelpers, selfTestHelper } from "./self-test";
+import { installHelper, removeObsoleteHelpers, selfTestCommand, selfTestHelper } from "./self-test";
 import type { spawn as nodeSpawn } from "node:child_process";
 
 interface FakeChild extends EventEmitter {
@@ -107,6 +107,23 @@ describe("selfTestHelper", () => {
     const { spawn, calls } = fakeSpawn((c) => c.emit("close", 0));
     await selfTestHelper("/app/freelens", "/h.js", spawn);
     expect(calls[0].options.env?.PATH).toBe(process.env.PATH);
+  });
+});
+
+describe("selfTestCommand", () => {
+  it("spawns the command a kubeconfig will run", async () => {
+    const { spawn, calls } = fakeSpawn((c) => {
+      c.stdout.emit("data", Buffer.from("ok\n"));
+      c.emit("close", 0);
+    });
+    await expect(selfTestCommand({ command: "/home/u/Freelens.AppImage" }, "/h.mjs", spawn)).resolves.toBe(true);
+    expect(calls[0].command).toBe("/home/u/Freelens.AppImage");
+  });
+
+  it("fails without spawning when there is no usable command", async () => {
+    const { spawn, calls } = fakeSpawn((c) => c.emit("close", 0));
+    await expect(selfTestCommand({ error: "temporary" }, "/h.mjs", spawn)).resolves.toBe(false);
+    expect(calls).toEqual([]);
   });
 });
 

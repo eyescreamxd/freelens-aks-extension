@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Common, Main } from "@freelensapp/extensions";
@@ -21,7 +22,7 @@ import { HelperServer, prepareEndpointDir } from "./helper-server";
 import { createMsalNetworkClient, hostFetch } from "./http";
 import { KubeconfigWriter } from "./kubeconfig";
 import { SecretStore } from "./secret-store";
-import { installHelper, removeObsoleteHelpers, selfTestHelper } from "./self-test";
+import { installHelper, removeObsoleteHelpers, selfTestCommand } from "./self-test";
 
 import type { CredentialsLike } from "./secret-store";
 
@@ -57,13 +58,16 @@ function isConnected(key: string): boolean {
   return status === ClusterConnectionStatus.CONNECTED || status === ClusterConnectionStatus.CONNECTING;
 }
 
-/** Copies the helper bundle next to the extension's files and checks that Freelens can run it as Node. */
-async function prepareHelper(helperPath: string): Promise<AksStatus["helper"]> {
+/** Copies the helper bundle next to the extension's files and checks that the kubeconfig command runs it as Node. */
+async function prepareHelper(
+  helperPath: string,
+  execCommand: { command: string } | { error: string },
+): Promise<AksStatus["helper"]> {
   try {
     await installHelper(path.join(import.meta.dirname, HELPER_FILE), helperPath);
     // Best effort: a leftover file is harmless, so its removal must not fail the helper.
     await removeObsoleteHelpers(path.dirname(helperPath), HELPER_FILE).catch(() => undefined);
-    return (await selfTestHelper(process.execPath, helperPath)) ? "ok" : "failed";
+    return (await selfTestCommand(execCommand, helperPath)) ? "ok" : "failed";
   } catch (error) {
     Common.logger.warn(`[AKS-CONNECTOR]: installing the exec helper failed: ${errorMessage(error)}`);
     return "failed";
@@ -131,6 +135,21 @@ export default class AksMain extends Main.LensExtension {
         source = resolvedCredentials.source;
         const secrets = new SecretStore(resolvedCredentials.credentials);
         const helperPath = path.join(folder, "bin", HELPER_FILE);
+        // The command every kubeconfig's exec runs, and the one the helper self-test runs.
+        const execCommand = execCommandFor({
+          execPath: process.execPath,
+          appImage: process.env.APPIMAGE,
+          appDir: process.env.APPDIR,
+          isFile: (file) => {
+            try {
+              return statSync(file).isFile();
+            } catch {
+              return false;
+            }
+          },
+          tmpDir: os.tmpdir(),
+          platform: process.platform,
+        });
 
         if (!(await secrets.isAvailable().catch(() => false))) {
           // No sign-in, no nonce, no server and no catalog: only the status, so the UI can explain why.
@@ -144,7 +163,7 @@ export default class AksMain extends Main.LensExtension {
             signingIn: false,
           };
           bind(createUnavailableHandlers(() => status));
-          status.helper = await prepareHelper(helperPath);
+          status.helper = await prepareHelper(helperPath, execCommand);
           ipc.broadcast(IPC.statusChanged, status);
           return;
         }
@@ -191,12 +210,6 @@ export default class AksMain extends Main.LensExtension {
           getOverrides,
         });
         const writer = new KubeconfigWriter(path.join(folder, "kubeconfigs"));
-        const execCommand = execCommandFor({
-          execPath: process.execPath,
-          appImage: process.env.APPIMAGE,
-          tmpDir: os.tmpdir(),
-          platform: process.platform,
-        });
         const catalog = new AksCatalog({
           writer,
           exec: async () => {
@@ -248,7 +261,7 @@ export default class AksMain extends Main.LensExtension {
         this.services = { controller, broker, catalog, secrets };
         this.disposeStatus = controller.onChange((status) => ipc.broadcast(IPC.statusChanged, status));
 
-        controller.update({ helper: await prepareHelper(helperPath) });
+        controller.update({ helper: await prepareHelper(helperPath, execCommand) });
 
         let reassigned = false;
         const uid = process.getuid?.();
