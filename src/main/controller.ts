@@ -192,6 +192,17 @@ export class AksController {
     await this.cleanupOrphans();
   }
 
+  /**
+   * With no account signed in (none yet, or a cache that could not be read), the stored list has no account that
+   * could refresh or connect it: its entities, kubeconfigs and admin cache go, as after the last sign-out.
+   */
+  async forgetClusters(): Promise<void> {
+    const forgotten = Object.keys(this.deps.store.clusters);
+    this.deps.store.setClusters({});
+    await this.applyAll();
+    if (forgotten.length > 0) await this.deps.onClustersRemoved?.(forgotten);
+  }
+
   async cleanupOrphans(): Promise<void> {
     const known = this.deps.store.clusters;
     for (const { tenantId, clusterKey } of await this.deps.writer.listKeys()) {

@@ -377,6 +377,26 @@ describe("AksController incomplete listings", () => {
   });
 });
 
+describe("AksController.forgetClusters", () => {
+  it("removes stored clusters, their files and their admin cache when no account is signed in", async () => {
+    const { controller, store, files, calls, removedClusters } = setup();
+    store.clusters = { k1: cluster("k1"), k2: cluster("k2") };
+    files.push({ tenantId: "t1", clusterKey: "k1" }, { tenantId: "t1", clusterKey: "k2" });
+    await controller.forgetClusters();
+    expect(store.clusters).toEqual({});
+    expect(files).toEqual([]);
+    expect(calls).toEqual(["apply:", "remove:k1", "remove:k2", "forget:k1,k2"]);
+    expect(removedClusters).toEqual([["k1", "k2"]]);
+  });
+
+  it("still applies the empty catalog when nothing was stored", async () => {
+    const { controller, calls, onClustersRemoved } = setup();
+    await controller.forgetClusters();
+    expect(calls).toEqual(["apply:"]);
+    expect(onClustersRemoved).not.toHaveBeenCalled();
+  });
+});
+
 describe("AksController.dispose", () => {
   it("starts no refresh after dispose", async () => {
     const { controller, discovery } = setup([{ clusters: [cluster("k1")], accounts: [] }]);

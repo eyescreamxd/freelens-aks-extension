@@ -290,9 +290,13 @@ export default class AksMain extends Main.LensExtension {
         try {
           const accounts = await auth.accounts();
           controller.seedAccounts(accounts);
-          await controller.applyAll();
-          // Not awaited: activation does not wait for ARM. Failures land in the status.
-          if (accounts.length > 0) void controller.refresh().catch(() => undefined);
+          if (accounts.length === 0) {
+            await controller.forgetClusters();
+          } else {
+            await controller.applyAll();
+            // Not awaited: activation does not wait for ARM. Failures land in the status.
+            void controller.refresh().catch(() => undefined);
+          }
         } catch (error) {
           controller.update({ error: errorMessage(error) });
         }
