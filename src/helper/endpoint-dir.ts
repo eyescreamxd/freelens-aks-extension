@@ -10,8 +10,8 @@ import path from "node:path";
  */
 export async function checkEndpointDir(
   endpoint: string,
-  platform: NodeJS.Platform = process.platform,
-  uid: number | undefined = process.getuid?.(),
+  platform: NodeJS.Platform,
+  uid: number | undefined,
 ): Promise<"ok" | "missing" | "unsafe"> {
   if (platform === "win32") return "ok";
   if (uid === undefined) return "unsafe";

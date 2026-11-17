@@ -123,7 +123,7 @@ async function runRealHelper(endpoint: string, clusterKey: string, k: string) {
     { FREELENS_AKS_ENDPOINT: endpoint, FREELENS_AKS_KEY: k },
     {
       connect: (at) => net.connect(at),
-      checkEndpoint: (at) => checkEndpointDir(at),
+      checkEndpoint: (at) => checkEndpointDir(at, process.platform, process.getuid?.()),
       stdout: (s) => void out.push(s),
       stderr: (s) => void err.push(s),
       sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
