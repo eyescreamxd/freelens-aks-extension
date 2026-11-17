@@ -64,6 +64,10 @@ export class AksStore extends Common.Store.ExtensionStore<AksStoreModel> {
     };
   }
 
+  @action setClientId(clientId: string): void {
+    this.clientId = clientId;
+  }
+
   @action setClusters(clusters: Record<string, AksCluster>): void {
     this.clusters = clusters;
   }

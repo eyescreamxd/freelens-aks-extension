@@ -1,0 +1,125 @@
+// @vitest-environment jsdom
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { fakeClient } from "../../test/fake-client";
+import { type AksStatus, IPC } from "../common/ipc";
+import { AZURE_CLI_CLIENT_ID, type DiscoveryAccount } from "../common/model";
+import { PreferencesView } from "./preferences";
+
+const account = (id: string, overrides: Partial<DiscoveryAccount> = {}): DiscoveryAccount => ({
+  accountId: id,
+  username: `${id}@example.com`,
+  state: "ok",
+  tenants: [{ tenantId: `t-${id}`, displayName: `Tenant ${id}`, state: "ok" }],
+  ...overrides,
+});
+
+const status = (overrides: Partial<AksStatus> = {}): AksStatus => ({
+  storage: "available",
+  storageSource: "host",
+  helper: "ok",
+  endpoint: "ok",
+  accounts: [],
+  refreshing: false,
+  signingIn: false,
+  ...overrides,
+});
+
+const store = () => ({ clientId: "client-1", setClientId: vi.fn() });
+
+function renderWith(s: AksStatus) {
+  const fake = fakeClient({ [IPC.status]: { ok: true, value: s } });
+  const view = render(<PreferencesView client={fake.client} store={store()} />);
+  return { ...fake, ...view };
+}
+
+describe("PreferencesView", () => {
+  it("offers no sign-in and points to --password-store when storage is unavailable", async () => {
+    renderWith(status({ storage: "unavailable", helper: "failed", endpoint: "stopped" }));
+    expect(await screen.findByText(/--password-store/)).toBeTruthy();
+    expect(screen.getByText(/Secure storage is unavailable/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Add account" })).toBeNull();
+  });
+
+  it("lists accounts with their own Sign out, plus Add account and Refresh", async () => {
+    const { client } = renderWith(status({ accounts: [account("a"), account("b")] }));
+    expect(await screen.findByText("a@example.com")).toBeTruthy();
+    expect(screen.getByText("b@example.com")).toBeTruthy();
+    const signOut = screen.getAllByRole("button", { name: "Sign out" });
+    expect(signOut).toHaveLength(2);
+    fireEvent.click(signOut[1]);
+    expect(client.invoke).toHaveBeenCalledWith(IPC.signOut, "b");
+    expect(screen.getByRole("button", { name: "Add account" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(client.invoke).toHaveBeenCalledWith(IPC.refresh);
+    fireEvent.click(screen.getByRole("button", { name: "Add account" }));
+    expect(client.invoke).toHaveBeenCalledWith(IPC.addAccount);
+  });
+
+  it("shows a tenant that needs sign-in under its account with a button for it", async () => {
+    const { client } = renderWith(
+      status({
+        accounts: [
+          account("a", {
+            tenants: [
+              { tenantId: "t1", displayName: "Contoso", state: "needs-sign-in" },
+              { tenantId: "t2", displayName: "Fabrikam", state: "ok", error: "partial listing" },
+            ],
+          }),
+        ],
+      }),
+    );
+    expect(await screen.findByText("Contoso")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Sign in to tenant" }));
+    expect(client.invoke).toHaveBeenCalledWith(IPC.signInTenant, "a", "t1");
+    // An error stays visible although the tenant itself is ok.
+    expect(screen.getByText("partial listing")).toBeTruthy();
+  });
+
+  it("explains a failed helper, the sign-in in progress, notice and error", async () => {
+    renderWith(status({ helper: "failed", signingIn: true, notice: "Endpoint reassigned", error: "Refresh failed" }));
+    expect(await screen.findByText(/Credential helper could not start \(ELECTRON_RUN_AS_NODE\)/)).toBeTruthy();
+    expect(screen.getByText("Signing in… complete the sign-in in your browser")).toBeTruthy();
+    expect(screen.getByText("Endpoint reassigned")).toBeTruthy();
+    expect(screen.getByText("Refresh failed")).toBeTruthy();
+  });
+
+  it("shows where secrets are stored", async () => {
+    renderWith(status({ storageSource: "safeStorage" }));
+    expect(await screen.findByText("Secured by: OS keychain via Electron safeStorage")).toBeTruthy();
+  });
+
+  it("shows the error of a failed request", async () => {
+    const fake = fakeClient({
+      [IPC.status]: { ok: true, value: status({ accounts: [account("a")] }) },
+      [IPC.signOut]: { ok: false, error: "Sign-out failed" },
+    });
+    render(<PreferencesView client={fake.client} store={store()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Sign out" }));
+    expect(await screen.findByText("Sign-out failed")).toBeTruthy();
+  });
+
+  it("follows status broadcasts and disposes its listener on unmount", async () => {
+    const fake = renderWith(status());
+    await screen.findByText("No accounts yet.");
+    fake.emit(IPC.statusChanged, status({ accounts: [account("z")] }));
+    expect(await screen.findByText("z@example.com")).toBeTruthy();
+    expect(fake.listenerCount(IPC.statusChanged)).toBe(1);
+    fake.unmount();
+    expect(fake.dispose).toHaveBeenCalled();
+    expect(fake.listenerCount(IPC.statusChanged)).toBe(0);
+  });
+
+  it("saves the client ID, falling back to the default when emptied", async () => {
+    const s = store();
+    const fake = fakeClient({ [IPC.status]: { ok: true, value: status() } });
+    render(<PreferencesView client={fake.client} store={s} />);
+    const input = await screen.findByLabelText("Client ID");
+    fireEvent.change(input, { target: { value: "  new-id  " } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(s.setClientId).toHaveBeenCalledWith("new-id"));
+    fireEvent.change(input, { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(s.setClientId).toHaveBeenLastCalledWith(AZURE_CLI_CLIENT_ID));
+  });
+});

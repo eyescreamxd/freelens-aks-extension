@@ -1,0 +1,197 @@
+import { Renderer } from "@freelensapp/extensions";
+import { observer } from "mobx-react";
+import { useState } from "react";
+import { type AksStatus, IPC } from "../common/ipc";
+import { AZURE_CLI_CLIENT_ID, type DiscoveryAccount, type TenantStatus } from "../common/model";
+import { useCall, useStatus } from "./hooks";
+import { errorStyle, mutedStyle, rowStyle, warningStyle } from "./ui";
+
+import type { AksClient } from "./client";
+
+const { Button } = Renderer.Component;
+
+/** The part of `AksStore` the view reads and writes. */
+export interface ClientIdStore {
+  readonly clientId: string;
+  setClientId(clientId: string): void;
+}
+
+const STORAGE_LABEL = {
+  host: "Secured by: Freelens credentials",
+  safeStorage: "Secured by: OS keychain via Electron safeStorage",
+} as const;
+
+function TenantRow({
+  account,
+  tenant,
+  disabled,
+  onSignIn,
+}: {
+  account: DiscoveryAccount;
+  tenant: TenantStatus;
+  disabled: boolean;
+  onSignIn: (accountId: string, tenantId: string) => void;
+}) {
+  return (
+    <li>
+      <span style={rowStyle}>
+        <span>{tenant.displayName}</span>
+        {tenant.state === "needs-sign-in" && (
+          <Button
+            label="Sign in to tenant"
+            disabled={disabled}
+            onClick={() => onSignIn(account.accountId, tenant.tenantId)}
+          />
+        )}
+      </span>
+      {/* An error can accompany a tenant that is otherwise ok, e.g. a partial listing. */}
+      {tenant.error !== undefined && <div style={errorStyle}>{tenant.error}</div>}
+    </li>
+  );
+}
+
+function AccountRow({
+  account,
+  disabled,
+  onSignOut,
+  onSignInTenant,
+}: {
+  account: DiscoveryAccount;
+  disabled: boolean;
+  onSignOut: (accountId: string) => void;
+  onSignInTenant: (accountId: string, tenantId: string) => void;
+}) {
+  return (
+    <li>
+      <div style={rowStyle}>
+        <strong>{account.username}</strong>
+        {account.state === "needs-sign-in" && <span style={warningStyle}>Sign-in required</span>}
+        {account.state === "error" && <span style={errorStyle}>Error</span>}
+        <Button label="Sign out" disabled={disabled} onClick={() => onSignOut(account.accountId)} />
+      </div>
+      {account.error !== undefined && <div style={errorStyle}>{account.error}</div>}
+      <ul>
+        {account.tenants.map((tenant) => (
+          <TenantRow
+            key={tenant.tenantId}
+            account={account}
+            tenant={tenant}
+            disabled={disabled}
+            onSignIn={onSignInTenant}
+          />
+        ))}
+      </ul>
+    </li>
+  );
+}
+
+function ClientIdField({ store }: { store: ClientIdStore }) {
+  const [value, setValue] = useState(store.clientId);
+  const effective = value.trim() === "" ? AZURE_CLI_CLIENT_ID : value.trim();
+  return (
+    <div>
+      <h4>Client ID</h4>
+      <div style={rowStyle}>
+        <input
+          aria-label="Client ID"
+          size={40}
+          value={value}
+          placeholder={AZURE_CLI_CLIENT_ID}
+          onChange={(event) => setValue(event.target.value)}
+        />
+        <Button
+          label="Save"
+          disabled={effective === store.clientId}
+          onClick={() => {
+            store.setClientId(effective);
+            setValue(effective);
+          }}
+        />
+      </div>
+      <div style={mutedStyle}>
+        Application (public client) ID used to sign in. Defaults to Azure CLI. Takes effect after Freelens restarts.
+      </div>
+    </div>
+  );
+}
+
+function StatusWarnings({ status }: { status: AksStatus }) {
+  return (
+    <>
+      {status.storage === "unavailable" && (
+        <p style={warningStyle}>
+          Secure storage is unavailable, so sign-in is disabled. On Linux, start Freelens with
+          --password-store=gnome-libsecret (or kwallet5/kwallet6) and make sure a keyring is running.
+        </p>
+      )}
+      {status.helper === "failed" && (
+        <p style={warningStyle}>Credential helper could not start (ELECTRON_RUN_AS_NODE). Clusters cannot connect.</p>
+      )}
+      {status.endpoint === "failed" && (
+        <p style={warningStyle}>Local credential endpoint failed to start. Clusters cannot connect.</p>
+      )}
+      {status.notice !== undefined && <p style={mutedStyle}>{status.notice}</p>}
+      {status.error !== undefined && <p style={errorStyle}>{status.error}</p>}
+    </>
+  );
+}
+
+export const PreferencesView = observer(function PreferencesView({
+  client,
+  store,
+}: {
+  client: AksClient;
+  store: ClientIdStore;
+}) {
+  const { status, error: statusError } = useStatus(client);
+  const { call, error: callError } = useCall(client);
+
+  if (status === undefined) {
+    return statusError === undefined ? <p>Loading…</p> : <p style={errorStyle}>{statusError}</p>;
+  }
+
+  const disabled = status.storage === "unavailable" || status.signingIn;
+
+  return (
+    <div>
+      <StatusWarnings status={status} />
+      {status.storage === "available" && status.storageSource !== undefined && (
+        <div style={mutedStyle}>{STORAGE_LABEL[status.storageSource]}</div>
+      )}
+      {callError !== undefined && <p style={errorStyle}>{callError}</p>}
+      {status.signingIn && <p>Signing in… complete the sign-in in your browser</p>}
+
+      <h4>Accounts</h4>
+      {status.accounts.length === 0 ? (
+        <p style={mutedStyle}>No accounts yet.</p>
+      ) : (
+        <ul>
+          {status.accounts.map((account) => (
+            <AccountRow
+              key={account.accountId}
+              account={account}
+              disabled={disabled}
+              onSignOut={(accountId) => void call(IPC.signOut, accountId)}
+              onSignInTenant={(accountId, tenantId) => void call(IPC.signInTenant, accountId, tenantId)}
+            />
+          ))}
+        </ul>
+      )}
+
+      <div style={rowStyle}>
+        {status.storage === "available" && (
+          <Button label="Add account" primary disabled={status.signingIn} onClick={() => void call(IPC.addAccount)} />
+        )}
+        <Button
+          label="Refresh"
+          disabled={status.storage === "unavailable" || status.refreshing}
+          onClick={() => void call(IPC.refresh)}
+        />
+        {status.refreshing && <span style={mutedStyle}>Refreshing…</span>}
+        {status.lastRefresh !== undefined && <span style={mutedStyle}>Last refresh: {status.lastRefresh}</span>}
+      </div>
+
+      <ClientIdField store={store} />
+    </div>
+  );
+});

@@ -64,9 +64,36 @@ function KubeObjectListLayout({ store, renderTableContents }: KubeObjectListLayo
   );
 }
 
+interface ButtonStubProps {
+  label?: React.ReactNode;
+  children?: React.ReactNode;
+  disabled?: boolean;
+  onClick?: () => void;
+}
+
+// The host's button renders `label` or its children in a `<button>`.
+function Button({ label, children, disabled, onClick }: ButtonStubProps) {
+  return React.createElement("button", { type: "button", disabled, onClick }, label ?? children);
+}
+
 export const Renderer = {
   Component: {
+    Button,
     KubeObjectListLayout,
+    Notifications: {
+      ok: vi.fn(),
+      error: vi.fn(),
+      info: vi.fn(),
+    },
+  },
+  // `getForGroupKind` is spied on by the tests that need a category.
+  Catalog: {
+    catalogCategories: {
+      getForGroupKind: (_group: string, _kind: string): unknown => undefined,
+    },
+  },
+  Navigation: {
+    navigate: vi.fn(),
   },
   K8sApi: {
     LensExtensionKubeObject,
