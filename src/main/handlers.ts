@@ -168,14 +168,20 @@ export function createHandlers(deps: HandlerDeps): AksHandlers {
             // Local first, so a failing refresh below cannot leave the account's clusters or admin cache usable.
             const revoked = pruneAccount(accountId);
             for (const key of revoked) await deps.secrets.deleteAdmin(key);
-            await controller.applyAll();
+            try {
+              await controller.applyAll();
+            } catch (error) {
+              // The catalog removes before it needs the endpoint, so the sign-out is done; the status says what failed.
+              controller.update({ error: errorMessage(error) });
+            }
             return last;
           }),
         );
         if (last) return;
         // The refresh stores the clusters the other accounts still see, applies the catalog and drops the admin
         // cache of the clusters that vanished.
-        await controller.refreshAfterChange();
+        // The controller puts a refresh failure into the status; the sign-out itself has succeeded.
+        await controller.refreshAfterChange().catch(() => undefined);
       }),
 
     refresh: () => run(() => controller.refresh()),

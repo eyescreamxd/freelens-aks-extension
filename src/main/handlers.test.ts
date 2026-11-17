@@ -196,7 +196,8 @@ describe("createHandlers", () => {
     const { handlers, deps, store } = setup();
     store.clusters = { k1: cluster("k1", ["a", "b"]), k2: cluster("k2", ["a"]) };
     deps.controller.refreshAfterChange.mockRejectedValueOnce(new Error("ARM GET /tenants failed: 503"));
-    await expect(handlers.signOut("a")).resolves.toEqual({ ok: false, error: "ARM GET /tenants failed: 503" });
+    // The sign-out itself succeeded; the controller shows the refresh error in the status.
+    await expect(handlers.signOut("a")).resolves.toEqual({ ok: true, value: undefined });
     expect(Object.keys(store.clusters)).toEqual(["k1"]);
     expect(store.clusters.k1.accountIds).toEqual(["b"]);
     expect(deps.secrets.deleteAdmin).toHaveBeenCalledWith("k2");
@@ -204,6 +205,17 @@ describe("createHandlers", () => {
     // The catalog drops the vanished cluster through applyAll of the pruned store.
     expect(deps.controller.applyAll).toHaveBeenCalledTimes(1);
     expect(deps.forgetAccount).toHaveBeenCalledWith("a");
+  });
+
+  it("signOut of one of several accounts succeeds when the endpoint is down for the catalog apply", async () => {
+    const { handlers, deps, store } = setup();
+    store.clusters = { k1: cluster("k1", ["a", "b"]), k2: cluster("k2", ["a"]) };
+    deps.controller.applyAll.mockRejectedValueOnce(new Error("Credential endpoint is not running"));
+    await expect(handlers.signOut("a")).resolves.toEqual({ ok: true, value: undefined });
+    expect(Object.keys(store.clusters)).toEqual(["k1"]);
+    expect(deps.secrets.deleteAdmin).toHaveBeenCalledWith("k2");
+    expect(deps.controller.refreshAfterChange).toHaveBeenCalled();
+    expect(deps.controller.update).toHaveBeenCalledWith({ error: "Credential endpoint is not running" });
   });
 
   it("setOverrides stores and applies without ARM calls", async () => {
