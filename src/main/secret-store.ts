@@ -20,7 +20,10 @@ export interface CredentialsLike {
 export const CHUNK_BYTES = 60_000;
 
 const COUNT_KEY = "msal.cache.count";
-const NONCE_KEY = "helper.nonce";
+/** The nonce of the helper protocol 2, from which per-cluster keys are derived. */
+const NONCE_KEY = "helper.nonce.v2";
+/** The nonce of protocol 1, which every kubeconfig carried in clear: never reused. */
+const LEGACY_NONCE_KEY = "helper.nonce";
 const NONCE_PATTERN = /^[0-9a-f]{64}$/;
 const chunkKey = (i: number): string => `msal.cache.${i}`;
 const adminKey = (clusterKey: string): string => `admin.${clusterKey}`;
@@ -119,6 +122,8 @@ export class SecretStore {
    */
   loadNonce(): Promise<{ nonce: string; regenerated: boolean }> {
     return this.enqueue(async () => {
+      // A missing current nonce then counts as a first start: a new one, rewritten into every kubeconfig, silently.
+      await this.creds.delete(LEGACY_NONCE_KEY).catch(() => undefined);
       let existing: string | undefined;
       let unreadable = false;
       try {

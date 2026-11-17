@@ -156,27 +156,27 @@ describe("SecretStore nonce, admin, clearAll", () => {
     const store = new SecretStore(creds);
     const [a, b] = await Promise.all([store.loadNonce(), store.loadNonce()]).then((r) => r.map((x) => x.nonce));
     expect(a).toBe(b);
-    expect(data.get("helper.nonce")).toBe(a);
+    expect(data.get("helper.nonce.v2")).toBe(a);
   });
 
   it("regenerates a nonce that cannot be read, and reports it", async () => {
     const { creds, data } = createFake();
-    data.set("helper.nonce", "old");
+    data.set("helper.nonce.v2", "old");
     const get = creds.get.bind(creds);
     creds.get = async (key: string) => {
-      if (key === "helper.nonce") throw new Error("Could not decrypt a credential");
+      if (key === "helper.nonce.v2") throw new Error("Could not decrypt a credential");
       return get(key);
     };
     const store = new SecretStore(creds);
     const { nonce, regenerated } = await store.loadNonce();
     expect(nonce).toMatch(/^[0-9a-f]{64}$/);
     expect(regenerated).toBe(true);
-    expect(data.get("helper.nonce")).toBe(nonce);
+    expect(data.get("helper.nonce.v2")).toBe(nonce);
   });
 
   it("regenerates a stored nonce that is not a nonce", async () => {
     const { creds, data } = createFake();
-    data.set("helper.nonce", "");
+    data.set("helper.nonce.v2", "");
     const store = new SecretStore(creds);
     const { nonce, regenerated } = await store.loadNonce();
     expect(nonce).toMatch(/^[0-9a-f]{64}$/);
@@ -189,6 +189,26 @@ describe("SecretStore nonce, admin, clearAll", () => {
     const first = await store.loadNonce();
     expect(first.regenerated).toBe(false);
     await expect(store.loadNonce()).resolves.toEqual({ nonce: first.nonce, regenerated: false });
+  });
+
+  it("replaces the nonce of the first helper protocol, which kubeconfigs carried in clear", async () => {
+    const { creds, data } = createFake();
+    const legacy = "b".repeat(64);
+    data.set("helper.nonce", legacy);
+    const store = new SecretStore(creds);
+    const { nonce, regenerated } = await store.loadNonce();
+    expect(nonce).toMatch(/^[0-9a-f]{64}$/);
+    expect(nonce).not.toBe(legacy);
+    expect(regenerated).toBe(false);
+    expect(data.has("helper.nonce")).toBe(false);
+    expect(data.get("helper.nonce.v2")).toBe(nonce);
+  });
+
+  it("keeps a valid nonce of the current protocol", async () => {
+    const { creds, data } = createFake();
+    const current = "c".repeat(64);
+    data.set("helper.nonce.v2", current);
+    await expect(new SecretStore(creds).loadNonce()).resolves.toEqual({ nonce: current, regenerated: false });
   });
 
   it("fails when a new nonce cannot be stored either", async () => {
