@@ -213,6 +213,18 @@ describe("AksController.exclusive", () => {
     await expect(running).resolves.toBe("failed");
   });
 
+  it("does not show the error of a run that an exclusive task overtook", async () => {
+    const gate = deferred<DiscoveryResult>();
+    const { controller } = setup([gate.promise]);
+    const running = controller.refresh().catch(() => "failed");
+    const task = controller.exclusive(async () => undefined);
+    gate.reject(new Error("ARM GET /tenants failed: 503"));
+    await task;
+    await running;
+    expect(controller.status()).toMatchObject({ refreshing: false });
+    expect(controller.status().error).toBeUndefined();
+  });
+
   it("runs exclusive tasks one after another and releases after a rejection", async () => {
     const { controller } = setup();
     const order: string[] = [];

@@ -252,7 +252,8 @@ export class AksController {
       if (vanished.length > 0) await this.deps.onClustersRemoved?.(vanished);
       this.update({ refreshing: false, error: undefined });
     } catch (error) {
-      this.update({ refreshing: false, error: errorMessage(error) });
+      // An overtaken run's error is about state that no longer exists: do not show it.
+      this.update(epoch === this.epoch ? { refreshing: false, error: errorMessage(error) } : { refreshing: false });
       throw error;
     }
   }
