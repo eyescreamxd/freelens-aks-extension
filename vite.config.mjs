@@ -67,6 +67,23 @@ const noNodeInRenderer = {
   },
 };
 
+/**
+ * Fails the helper build on an import of the host API, React, mobx or Electron. The helper runs as plain Node from a
+ * kubeconfig exec plugin, where none of them exist.
+ *
+ * @type {import("vite").Plugin}
+ */
+const noHostInHelper = {
+  name: "no-host-in-helper",
+  enforce: "pre",
+  resolveId(source, importer) {
+    if (/^(@freelensapp\/|react(\/|$)|react-dom(\/|$)|mobx|electron(\/|$))/.test(source)) {
+      this.error(`"${source}" is imported by ${importer}, but the helper runs as plain Node without the host`);
+    }
+    return null;
+  },
+};
+
 export default defineConfig(({ mode }) => {
   const name = mode === "main" || mode === "helper" ? mode : "renderer";
   const entryPoint = entryPoints[name];
@@ -77,7 +94,7 @@ export default defineConfig(({ mode }) => {
       // through unlowered, and neither Node nor Chromium runs them yet.
       standardDecorators(),
       // The helper is plain Node and has no host modules or React.
-      ...(name === "helper" ? [] : [hostModules(name)]),
+      ...(name === "helper" ? [noHostInHelper] : [hostModules(name)]),
       // JSX with the automatic runtime, so it imports `react/jsx-runtime`.
       ...(name === "helper" ? [] : [react()]),
       // The committed `*.module.d.scss.ts` declarations of the CSS modules.

@@ -1,0 +1,204 @@
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import net from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { EndpointInUseError, endpointPath, HelperServer, prepareEndpointDir } from "./helper-server";
+
+import type { HelperResponse } from "../helper/protocol";
+
+const posix = process.platform !== "win32";
+const tmpDirs: string[] = [];
+const servers: HelperServer[] = [];
+const NONCE = "a".repeat(64);
+
+function makeEndpoint(): string {
+  if (!posix) return `\\\\.\\pipe\\freelens-aks-test-${randomBytes(6).toString("hex")}`;
+  const dir = mkdtempSync(join(tmpdir(), "flt-"));
+  tmpDirs.push(dir);
+  return join(dir, "s.sock");
+}
+
+function ask(endpoint: string, line: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const socket = net.connect(endpoint);
+    let data = "";
+    socket.setEncoding("utf8");
+    socket.on("data", (chunk) => {
+      data += chunk;
+    });
+    socket.on("error", reject);
+    socket.on("close", () => resolve(data));
+    socket.write(line);
+  });
+}
+
+async function call(endpoint: string, nonce: string, clusterKey: string): Promise<HelperResponse> {
+  const raw = await ask(endpoint, `${JSON.stringify({ nonce, clusterKey })}\n`);
+  expect(raw.endsWith("\n")).toBe(true);
+  return JSON.parse(raw) as HelperResponse;
+}
+
+function makeServer(overrides: Partial<ConstructorParameters<typeof HelperServer>[0]> = {}) {
+  const resolve = vi.fn(async (_key: string) => ({ token: "t0k", expirationTimestamp: "2030-01-01T00:00:00Z" }));
+  const endpoint = overrides.endpoint ?? makeEndpoint();
+  const server = new HelperServer({
+    endpoint,
+    getNonce: () => NONCE,
+    resolve,
+    isKnown: (key) => key === "known",
+    ...overrides,
+  });
+  servers.push(server);
+  return { server, resolve, endpoint };
+}
+
+afterEach(async () => {
+  await Promise.all(servers.splice(0).map((s) => s.stop()));
+  for (const dir of tmpDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+describe("HelperServer", () => {
+  it("answers ok with the resolved status for a valid nonce and known key", async () => {
+    const { server, resolve, endpoint } = makeServer();
+    await server.start();
+    expect(await call(endpoint, NONCE, "known")).toEqual({
+      ok: true,
+      status: { token: "t0k", expirationTimestamp: "2030-01-01T00:00:00Z" },
+    });
+    expect(resolve).toHaveBeenCalledWith("known");
+  });
+
+  it("rejects a wrong nonce without calling resolve", async () => {
+    const { server, resolve, endpoint } = makeServer();
+    await server.start();
+    expect(await call(endpoint, "b".repeat(64), "known")).toEqual({ ok: false, error: "unauthorized" });
+    expect(await call(endpoint, "short", "known")).toEqual({ ok: false, error: "unauthorized" });
+    expect(resolve).not.toHaveBeenCalled();
+  });
+
+  it("rejects an unknown cluster", async () => {
+    const { server, resolve, endpoint } = makeServer();
+    await server.start();
+    expect(await call(endpoint, NONCE, "other")).toEqual({ ok: false, error: "unknown cluster" });
+    expect(resolve).not.toHaveBeenCalled();
+  });
+
+  it("passes the message of a resolver error through", async () => {
+    const { server, endpoint } = makeServer({
+      resolve: async () => {
+        throw new Error("Sign in to Azure again");
+      },
+    });
+    await server.start();
+    expect(await call(endpoint, NONCE, "known")).toEqual({ ok: false, error: "Sign in to Azure again" });
+  });
+
+  it("answers bad request for invalid JSON, wrong shape and oversized input", async () => {
+    const { server, endpoint } = makeServer();
+    await server.start();
+    const bad = { ok: false, error: "bad request" };
+    expect(JSON.parse(await ask(endpoint, "not json\n"))).toEqual(bad);
+    expect(JSON.parse(await ask(endpoint, `${JSON.stringify({ nonce: 1, clusterKey: "known" })}\n`))).toEqual(bad);
+    expect(JSON.parse(await ask(endpoint, `${"x".repeat(5000)}\n`))).toEqual(bad);
+  });
+
+  it("never echoes the nonce in an error", async () => {
+    const { server, endpoint } = makeServer();
+    await server.start();
+    const raw = await ask(endpoint, `${JSON.stringify({ nonce: "secret-nonce-value", clusterKey: "known" })}\n`);
+    expect(raw).not.toContain("secret-nonce-value");
+  });
+
+  it.skipIf(!posix)("starts over a stale socket file", async () => {
+    const endpoint = makeEndpoint();
+    const dead = net.createServer();
+    await new Promise<void>((r) => dead.listen(endpoint, r));
+    // Closing the handle directly leaves the socket file behind, like a crashed process would.
+    (dead as unknown as { _handle: { close: () => void } })._handle.close();
+    expect(existsSync(endpoint)).toBe(true);
+    const { server } = makeServer({ endpoint });
+    await server.start();
+    expect(await call(endpoint, NONCE, "known")).toMatchObject({ ok: true });
+  });
+
+  it.skipIf(!posix)("does not unlink a regular file at the endpoint", async () => {
+    const endpoint = makeEndpoint();
+    writeFileSync(endpoint, "data");
+    const { server } = makeServer({ endpoint });
+    await expect(server.start()).rejects.toThrow();
+    expect(existsSync(endpoint)).toBe(true);
+  });
+
+  it("throws EndpointInUseError for a second server on the same endpoint", async () => {
+    const first = makeServer();
+    await first.server.start();
+    const second = makeServer({ endpoint: first.endpoint });
+    await expect(second.server.start()).rejects.toBeInstanceOf(EndpointInUseError);
+    // The first server still works.
+    expect(await call(first.endpoint, NONCE, "known")).toMatchObject({ ok: true });
+  });
+
+  it.skipIf(!posix)("listens again when the watchdog finds the socket file gone", async () => {
+    const { server, endpoint } = makeServer({ watchdogMs: 50 });
+    await server.start();
+    rmSync(endpoint);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(await call(endpoint, NONCE, "known")).toMatchObject({ ok: true });
+  });
+
+  it("stop closes the server", async () => {
+    const { server, endpoint } = makeServer();
+    await server.start();
+    await server.stop();
+    await expect(ask(endpoint, "x\n")).rejects.toThrow();
+  });
+});
+
+describe("endpointPath", () => {
+  it("builds the Windows pipe name", () => {
+    expect(endpointPath("win32", "C:\\ignored", "0123456789abcdef")).toBe("\\\\.\\pipe\\freelens-aks-0123456789abcdef");
+  });
+
+  it("builds the POSIX socket path", () => {
+    expect(endpointPath("linux", "/run/user/1000", "0123456789abcdef")).toBe(
+      "/run/user/1000/flaks-0123456789abcdef/s.sock",
+    );
+  });
+
+  it("rejects a path longer than 100 bytes", () => {
+    expect(() => endpointPath("darwin", "/x".repeat(60), "0123456789abcdef")).toThrow("Endpoint path too long");
+  });
+});
+
+describe.skipIf(!posix)("prepareEndpointDir", () => {
+  const uid = () => process.getuid!();
+
+  it("accepts a fresh 0700 directory owned by the uid", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "fld-"));
+    tmpDirs.push(dir);
+    expect(await prepareEndpointDir(join(dir, "sub", "ep"), uid())).toBe("ok");
+  });
+
+  it("rejects a symlink", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "fld-"));
+    tmpDirs.push(dir);
+    mkdirSync(join(dir, "real"), { mode: 0o700 });
+    symlinkSync(join(dir, "real"), join(dir, "link"));
+    expect(await prepareEndpointDir(join(dir, "link"), uid())).toBe("unsafe");
+  });
+
+  it("rejects a directory with mode 0755", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "fld-"));
+    tmpDirs.push(dir);
+    mkdirSync(join(dir, "open"), { mode: 0o755 });
+    expect(await prepareEndpointDir(join(dir, "open"), uid())).toBe("unsafe");
+  });
+
+  it("rejects a foreign uid", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "fld-"));
+    tmpDirs.push(dir);
+    expect(await prepareEndpointDir(join(dir, "ep"), uid() + 1)).toBe("unsafe");
+  });
+});
