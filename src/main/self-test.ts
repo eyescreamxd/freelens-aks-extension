@@ -1,6 +1,6 @@
 import child_process from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { renameWithRetry } from "./fs-util";
 
@@ -53,15 +53,23 @@ async function readIfExists(path: string): Promise<Buffer | undefined> {
   }
 }
 
-/** Copies `src` to `dest` through a temp file and rename, only when the bytes differ. True when `dest` changed. */
+/**
+ * Copies `src` to `dest` through a temp file and rename, only when the bytes differ. True when `dest` changed. The
+ * file is 0600 and its folder 0700, also when unchanged: Node runs it as a script argument, so it needs no execute bit.
+ */
 export async function installHelper(src: string, dest: string): Promise<boolean> {
   const data = await readFile(src);
   const current = await readIfExists(dest);
-  if (current?.equals(data)) return false;
   await mkdir(dirname(dest), { recursive: true, mode: 0o700 });
+  await chmod(dirname(dest), 0o700);
+  if (current?.equals(data)) {
+    await chmod(dest, 0o600);
+    return false;
+  }
   const tmp = `${dest}.tmp-${randomBytes(6).toString("hex")}`;
   try {
-    await writeFile(tmp, data, { mode: 0o644 });
+    // `wx`: never through a file or link that is already there.
+    await writeFile(tmp, data, { mode: 0o600, flag: "wx" });
     await renameWithRetry(tmp, dest);
   } catch (e) {
     await rm(tmp, { force: true });

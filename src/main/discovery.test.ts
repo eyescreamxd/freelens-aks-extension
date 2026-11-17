@@ -5,6 +5,9 @@ import { DiscoveryService } from "./discovery";
 
 import type { ClusterInfo } from "../common/model";
 
+const G1 = "11111111-1111-1111-1111-111111111111";
+const G2 = "22222222-2222-2222-2222-222222222222";
+
 const b64 = (s: string): string => Buffer.from(s, "utf8").toString("base64");
 const kubeconfig = (server: string): string =>
   b64(
@@ -76,8 +79,8 @@ function setup(arms: Record<string, Arm>, opts: { concurrency?: number } = {}) {
   return { svc, info, setInfo };
 }
 
-const T1: ArmTenant = { tenantId: "t1", displayName: "Tenant 1" };
-const T2: ArmTenant = { tenantId: "t2", displayName: "Tenant 2" };
+const T1: ArmTenant = { tenantId: G1, displayName: "Tenant 1" };
+const T2: ArmTenant = { tenantId: G2, displayName: "Tenant 2" };
 const sub = (tenantId: string, id: string): ArmSubscription => ({
   subscriptionId: id,
   displayName: `Sub ${id}`,
@@ -93,19 +96,19 @@ describe("DiscoveryService incomplete scopes", () => {
     const a = fakeArm({ tenants: [], tenantsError: new ArmError("unavailable", 503) });
     const b = fakeArm({
       tenants: [T1, T2],
-      subs: { t1: [sub("t1", "s1"), sub("t1", "s2"), sub("t1", "s3")], t2: new NeedsSignInError({ tenantId: "t2" }) },
+      subs: { [G1]: [sub(G1, "s1"), sub(G1, "s2"), sub(G1, "s3")], [G2]: new NeedsSignInError({ tenantId: G2 }) },
       clusters: { s1: [mc("s1", "rg", "x")], s2: new ArmError("busy", 503), s3: new ArmError("forbidden", 403) },
     });
     const r = await setup({ a, b }).svc.refresh();
     expect(r.incomplete).toEqual([
       { accountId: "a" },
-      { accountId: "b", tenantId: "t1", subscriptionId: "s2" },
-      { accountId: "b", tenantId: "t2" },
+      { accountId: "b", tenantId: G1, subscriptionId: "s2" },
+      { accountId: "b", tenantId: G2 },
     ]);
   });
 
   it("reports nothing when every listing succeeded", async () => {
-    const a = fakeArm({ tenants: [T1], subs: { t1: [sub("t1", "s1")] }, clusters: { s1: [mc("s1", "rg", "x")] } });
+    const a = fakeArm({ tenants: [T1], subs: { [G1]: [sub(G1, "s1")] }, clusters: { s1: [mc("s1", "rg", "x")] } });
     expect((await setup({ a }).svc.refresh()).incomplete).toEqual([]);
   });
 });
@@ -114,21 +117,21 @@ describe("DiscoveryService", () => {
   it("marks a tenant needs-sign-in when listSubscriptions asks for it and keeps other tenants", async () => {
     const arm = fakeArm({
       tenants: [T1, T2],
-      subs: { t1: [sub("t1", "s1")], t2: new NeedsSignInError({ tenantId: "t2" }) },
+      subs: { [G1]: [sub(G1, "s1")], [G2]: new NeedsSignInError({ tenantId: G2 }) },
       clusters: { s1: [mc("s1", "rg", "a")] },
     });
     const r = await setup({ a: arm }).svc.refresh();
     expect(r.clusters.map((c) => c.name)).toEqual(["a"]);
     expect(r.accounts[0].tenants.map((t) => [t.tenantId, t.state])).toEqual([
-      ["t1", "ok"],
-      ["t2", "needs-sign-in"],
+      [G1, "ok"],
+      [G2, "needs-sign-in"],
     ]);
     expect(r.accounts[0].state).toBe("ok");
   });
 
   it("collects clusters of two accounts, each with its own accountIds", async () => {
-    const a = fakeArm({ tenants: [T1], subs: { t1: [sub("t1", "s1")] }, clusters: { s1: [mc("s1", "rg", "a")] } });
-    const b = fakeArm({ tenants: [T2], subs: { t2: [sub("t2", "s2")] }, clusters: { s2: [mc("s2", "rg", "b")] } });
+    const a = fakeArm({ tenants: [T1], subs: { [G1]: [sub(G1, "s1")] }, clusters: { s1: [mc("s1", "rg", "a")] } });
+    const b = fakeArm({ tenants: [T2], subs: { [G2]: [sub(G2, "s2")] }, clusters: { s2: [mc("s2", "rg", "b")] } });
     const r = await setup({ a, b }).svc.refresh();
     expect(r.clusters.map((c) => [c.name, c.accountIds])).toEqual([
       ["a", ["a"]],
@@ -137,7 +140,7 @@ describe("DiscoveryService", () => {
   });
 
   it("merges a cluster seen by two accounts and fetches its credential once, as the first account", async () => {
-    const data: FakeData = { tenants: [T1], subs: { t1: [sub("t1", "s1")] }, clusters: { s1: [mc("s1", "rg", "a")] } };
+    const data: FakeData = { tenants: [T1], subs: { [G1]: [sub(G1, "s1")] }, clusters: { s1: [mc("s1", "rg", "a")] } };
     const a = fakeArm(data);
     const b = fakeArm(data);
     const r = await setup({ a, b }).svc.refresh();
@@ -149,7 +152,7 @@ describe("DiscoveryService", () => {
 
   it("keeps the clusters of account b when account a needs sign-in", async () => {
     const a = fakeArm({ tenants: [], tenantsError: new NeedsSignInError({ accountId: "a" }) });
-    const b = fakeArm({ tenants: [T2], subs: { t2: [sub("t2", "s2")] }, clusters: { s2: [mc("s2", "rg", "b")] } });
+    const b = fakeArm({ tenants: [T2], subs: { [G2]: [sub(G2, "s2")] }, clusters: { s2: [mc("s2", "rg", "b")] } });
     const r = await setup({ a, b }).svc.refresh();
     expect(r.clusters.map((c) => c.name)).toEqual(["b"]);
     expect(r.accounts[0]).toMatchObject({ accountId: "a", tenants: [], state: "needs-sign-in" });
@@ -159,7 +162,7 @@ describe("DiscoveryService", () => {
   it("skips a subscription whose clusters fail with 403 and keeps its neighbour", async () => {
     const arm = fakeArm({
       tenants: [T1],
-      subs: { t1: [sub("t1", "s1"), sub("t1", "s2")] },
+      subs: { [G1]: [sub(G1, "s1"), sub(G1, "s2")] },
       clusters: { s1: new ArmError("forbidden", 403), s2: [mc("s2", "rg", "b")] },
     });
     const r = await setup({ a: arm }).svc.refresh();
@@ -171,7 +174,7 @@ describe("DiscoveryService", () => {
   it("gives clusters with the same name in different resource groups different keys", async () => {
     const arm = fakeArm({
       tenants: [T1],
-      subs: { t1: [sub("t1", "s1")] },
+      subs: { [G1]: [sub(G1, "s1")] },
       clusters: { s1: [mc("s1", "rg1", "prod"), mc("s1", "rg2", "prod")] },
     });
     const r = await setup({ a: arm }).svc.refresh();
@@ -180,14 +183,14 @@ describe("DiscoveryService", () => {
   });
 
   const one = (props: Record<string, unknown> = {}, cred: { user?: CredFn; admin?: CredFn } = {}) =>
-    fakeArm({ tenants: [T1], subs: { t1: [sub("t1", "s1")] }, clusters: { s1: [mc("s1", "rg", "a", props)] } }, cred);
+    fakeArm({ tenants: [T1], subs: { [G1]: [sub(G1, "s1")] }, clusters: { s1: [mc("s1", "rg", "a", props)] } }, cred);
 
   it("fetches credentials once for a new cluster and not on a second refresh", async () => {
     const arm = one();
     const { svc, setInfo, info } = setup({ a: arm });
     await svc.refresh();
     expect(arm.listUserCredential).toHaveBeenCalledTimes(1);
-    expect(arm.listUserCredential).toHaveBeenCalledWith("t1", expect.any(String), "public");
+    expect(arm.listUserCredential).toHaveBeenCalledWith(G1, expect.any(String), "public");
     expect(setInfo).toHaveBeenCalledTimes(1);
     expect(Object.values(info)[0].endpoints.public).toEqual({
       server: "https://u:443",
@@ -205,7 +208,7 @@ describe("DiscoveryService", () => {
     });
     const { svc, info } = setup({ a: arm });
     await svc.refresh();
-    expect(arm.listUserCredential).toHaveBeenCalledWith("t1", expect.any(String), "private");
+    expect(arm.listUserCredential).toHaveBeenCalledWith(G1, expect.any(String), "private");
     expect(Object.keys(Object.values(info)[0].endpoints)).toEqual(["private"]);
   });
 
@@ -265,11 +268,11 @@ describe("DiscoveryService", () => {
   it("marks the tenant needs-sign-in when listing a subscription's clusters asks for it", async () => {
     const arm = fakeArm({
       tenants: [T1],
-      subs: { t1: [sub("t1", "s1")] },
-      clusters: { s1: new NeedsSignInError({ tenantId: "t1" }) },
+      subs: { [G1]: [sub(G1, "s1")] },
+      clusters: { s1: new NeedsSignInError({ tenantId: G1 }) },
     });
     const r = await setup({ a: arm }).svc.refresh();
-    expect(r.accounts[0].tenants[0]).toMatchObject({ tenantId: "t1", state: "needs-sign-in" });
+    expect(r.accounts[0].tenants[0]).toMatchObject({ tenantId: G1, state: "needs-sign-in" });
     expect(r.accounts[0].tenants[0].error).toBeUndefined();
   });
 
@@ -277,7 +280,7 @@ describe("DiscoveryService", () => {
     const arm = fakeArm(
       {
         tenants: [T1],
-        subs: { t1: [sub("t1", "s1")] },
+        subs: { [G1]: [sub(G1, "s1")] },
         clusters: { s1: [mc("s1", "rg", "a"), mc("s1", "rg", "b")] },
       },
       { user: forbidden },
@@ -295,7 +298,7 @@ describe("DiscoveryService", () => {
     const bad = { ...mc("s1", "rg", "evil"), id: "@evil.example/subscriptions/s1/x" };
     const arm = fakeArm({
       tenants: [T1, { tenantId: "../t", displayName: "Bad" }],
-      subs: { t1: [sub("t1", "s1")], "../t": [sub("../t", "s2")] },
+      subs: { [G1]: [sub(G1, "s1")], "../t": [sub("../t", "s2")] },
       clusters: { s1: [mc("s1", "rg", "good"), bad], s2: [mc("s2", "rg", "other")] },
     });
     const { clusters } = await setup({ a: arm }).svc.refresh();
@@ -304,7 +307,7 @@ describe("DiscoveryService", () => {
   });
 
   it("still fetches credentials when the stored concurrency is not a number", async () => {
-    const arm = fakeArm({ tenants: [T1], subs: { t1: [sub("t1", "s1")] }, clusters: { s1: [mc("s1", "rg", "a")] } });
+    const arm = fakeArm({ tenants: [T1], subs: { [G1]: [sub(G1, "s1")] }, clusters: { s1: [mc("s1", "rg", "a")] } });
     await setup({ a: arm }, { concurrency: Number.NaN }).svc.refresh();
     expect(arm.listUserCredential).toHaveBeenCalledTimes(1);
   });
@@ -314,7 +317,7 @@ describe("DiscoveryService", () => {
     let active = 0;
     let peak = 0;
     const arm = fakeArm(
-      { tenants: [T1], subs: { t1: [sub("t1", "s1")] }, clusters: { s1: names.map((n) => mc("s1", "rg", n)) } },
+      { tenants: [T1], subs: { [G1]: [sub(G1, "s1")] }, clusters: { s1: names.map((n) => mc("s1", "rg", n)) } },
       {
         user: async () => {
           active++;
@@ -334,7 +337,7 @@ describe("DiscoveryService", () => {
     const failures = [
       new ArmError("ARM POST x failed: 500", 500),
       new ArmError("ARM POST x failed: network error", 0),
-      new NeedsSignInError({ accountId: "a", tenantId: "t1" }),
+      new NeedsSignInError({ accountId: "a", tenantId: G1 }),
     ];
     for (const failure of failures) {
       const arm = one({}, { user: async () => Promise.reject(failure) });

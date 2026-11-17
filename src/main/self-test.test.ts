@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -124,6 +124,24 @@ describe("installHelper", () => {
     await expect(installHelper(src, dest)).resolves.toBe(true);
     expect(await readFile(dest, "utf8")).toBe("v3");
   });
+
+  it.skipIf(process.platform === "win32")(
+    "keeps the helper at 0600 in a 0700 folder, also when it is unchanged",
+    async () => {
+      const src = join(dir, "helper.mjs");
+      const bin = join(dir, "bin");
+      const dest = join(bin, "helper.mjs");
+      await writeFile(src, "v1");
+      await installHelper(src, dest);
+      expect((await stat(dest)).mode & 0o777).toBe(0o600);
+      expect((await stat(bin)).mode & 0o777).toBe(0o700);
+      await chmod(dest, 0o755);
+      await chmod(bin, 0o755);
+      await expect(installHelper(src, dest)).resolves.toBe(false);
+      expect((await stat(dest)).mode & 0o777).toBe(0o600);
+      expect((await stat(bin)).mode & 0o777).toBe(0o700);
+    },
+  );
 });
 
 describe("removeObsoleteHelpers", () => {

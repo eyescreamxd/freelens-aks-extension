@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +8,8 @@ import { AksCatalog } from "./catalog";
 import { type ExecTarget, KubeconfigWriter } from "./kubeconfig";
 
 import type { AksCluster, ClusterInfo, ClusterOverrides } from "../common/model";
+
+const T1 = "11111111-1111-1111-1111-111111111111";
 
 let dir: string;
 beforeEach(async () => {
@@ -18,10 +21,10 @@ afterEach(async () => {
 
 function cluster(name: string, extra: Partial<AksCluster> = {}): AksCluster {
   return {
-    key: `key-${name}`,
+    key: createHash("sha256").update(name).digest("hex"),
     resourceId: `/subscriptions/s/resourceGroups/rg/providers/Microsoft.ContainerService/managedClusters/${name}`,
     name,
-    tenantId: "t1",
+    tenantId: T1,
     tenantName: "Tenant One",
     subscriptionId: "s",
     subscriptionName: "Sub One",
@@ -95,10 +98,10 @@ describe("AksCatalog", () => {
     });
     expect(catalog.entities[1].metadata.labels["aks-auth"]).toBe("entra-azure-rbac");
     expect(catalog.entities[1].metadata.labels["aks-private"]).toBe("true");
-    expect(e.spec.kubeconfigPath).toBe(writer.pathFor("t1", a.key));
+    expect(e.spec.kubeconfigPath).toBe(writer.pathFor(T1, a.key));
     expect(e.spec.kubeconfigContext).toBe(a.key);
-    expect((await readCfg(writer.pathFor("t1", a.key))).clusters[0].cluster.server).toBe("https://a:443");
-    expect((await stat(writer.pathFor("t1", b.key))).isFile()).toBe(true);
+    expect((await readCfg(writer.pathFor(T1, a.key))).clusters[0].cluster.server).toBe("https://a:443");
+    expect((await stat(writer.pathFor(T1, b.key))).isFile()).toBe(true);
   });
 
   it("leaves files and connections alone on an identical apply", async () => {
@@ -106,11 +109,11 @@ describe("AksCatalog", () => {
     const { catalog, writer, connected } = setup({ info: { [a.key]: { endpoints: { public: ep("https://a:443") } } } });
     connected.add(a.key);
     await catalog.apply([a]);
-    const before = (await stat(writer.pathFor("t1", a.key))).mtimeMs;
+    const before = (await stat(writer.pathFor(T1, a.key))).mtimeMs;
     const entity = catalog.entities[0];
     await new Promise((r) => setTimeout(r, 15));
     await catalog.apply([a]);
-    expect((await stat(writer.pathFor("t1", a.key))).mtimeMs).toBe(before);
+    expect((await stat(writer.pathFor(T1, a.key))).mtimeMs).toBe(before);
     expect(catalog.entities[0]).toBe(entity);
     expect(entity.disconnect).not.toHaveBeenCalled();
   });
@@ -125,7 +128,7 @@ describe("AksCatalog", () => {
     const order: string[] = [];
     (bEntity.disconnect as unknown as Mock).mockImplementation(async () => {
       order.push(
-        `disconnect:${catalog.entities.length}:${await stat(writer.pathFor("t1", b.key)).then(
+        `disconnect:${catalog.entities.length}:${await stat(writer.pathFor(T1, b.key)).then(
           () => "file",
           () => "nofile",
         )}`,
@@ -134,7 +137,7 @@ describe("AksCatalog", () => {
     await catalog.apply([a]);
     expect(order).toEqual(["disconnect:2:file"]);
     expect(catalog.entities.map((e) => e.metadata.uid)).toEqual([a.key]);
-    await expect(stat(writer.pathFor("t1", b.key))).rejects.toThrow();
+    await expect(stat(writer.pathFor(T1, b.key))).rejects.toThrow();
   });
 
   it("does not disconnect a removed cluster that is not connected", async () => {
@@ -151,7 +154,7 @@ describe("AksCatalog", () => {
     const a = cluster("a");
     const { catalog, writer } = setup({ info: { [a.key]: { endpoints: {}, error: "no access to cluster config" } } });
     await catalog.apply([a]);
-    const cfg = await readCfg(writer.pathFor("t1", a.key));
+    const cfg = await readCfg(writer.pathFor(T1, a.key));
     expect(catalog.entities[0].metadata.labels["aks-auth"]).toBe("unavailable");
     expect(cfg.clusters[0].cluster.server).toBe("https://cluster-unavailable.invalid:443");
     expect(cfg.clusters[0].cluster["certificate-authority-data"]).toBeUndefined();
@@ -163,7 +166,7 @@ describe("AksCatalog", () => {
       info: { [a.key]: { endpoints: { public: { server: "https://a:443", certificateAuthorityData: "" } } } },
     });
     await catalog.apply([a]);
-    const cfg = await readCfg(writer.pathFor("t1", a.key));
+    const cfg = await readCfg(writer.pathFor(T1, a.key));
     expect(cfg.clusters[0].cluster.server).toBe("https://cluster-unavailable.invalid:443");
   });
 
@@ -182,7 +185,7 @@ describe("AksCatalog", () => {
       overrides: { [a.key]: { server: "private" } },
     });
     await catalog.apply([a]);
-    const cfg = await readCfg(writer.pathFor("t1", a.key));
+    const cfg = await readCfg(writer.pathFor(T1, a.key));
     expect(cfg.clusters[0].cluster.server).toBe("https://cluster-unavailable.invalid:443");
     expect(cfg.clusters[0].cluster["certificate-authority-data"]).toBeUndefined();
   });
@@ -192,7 +195,7 @@ describe("AksCatalog", () => {
     const { catalog, writer } = setup({ info: { [a.key]: { endpoints: { public: ep("https://a:443") } } } });
     await catalog.apply([a]);
     expect(catalog.entities[0].metadata.labels["aks-auth"]).toBe("unavailable");
-    expect((await readCfg(writer.pathFor("t1", a.key))).clusters[0].cluster.server).toBe("https://a:443");
+    expect((await readCfg(writer.pathFor(T1, a.key))).clusters[0].cluster.server).toBe("https://a:443");
   });
 
   it("derives the private server from ARM with the stored CA, without ARM calls", async () => {
@@ -202,7 +205,7 @@ describe("AksCatalog", () => {
       overrides: { [a.key]: { server: "private" } },
     });
     await catalog.apply([a]);
-    const cluster0 = (await readCfg(writer.pathFor("t1", a.key))).clusters[0].cluster;
+    const cluster0 = (await readCfg(writer.pathFor(T1, a.key))).clusters[0].cluster;
     expect(cluster0.server).toBe("https://a.privatelink.example.io:443");
     expect(cluster0["certificate-authority-data"]).toBe(CA);
   });
@@ -212,7 +215,7 @@ describe("AksCatalog", () => {
     const { catalog, writer } = setup();
     await catalog.apply([a]);
     expect(catalog.entities).toHaveLength(0);
-    await expect(stat(writer.pathFor("t1", a.key))).rejects.toThrow();
+    await expect(stat(writer.pathFor(T1, a.key))).rejects.toThrow();
   });
 
   it("serializes overlapping applies so the later call wins", async () => {
@@ -259,7 +262,7 @@ describe("AksCatalog", () => {
     down = true;
     await expect(catalog.apply([a])).rejects.toThrow("Credential endpoint is not running");
     expect(catalog.entities.map((e) => e.getId())).toEqual([a.key]);
-    expect(await writer.listKeys()).toEqual([{ tenantId: "t1", clusterKey: a.key }]);
+    expect(await writer.listKeys()).toEqual([{ tenantId: T1, clusterKey: a.key }]);
     // Nothing to write: the endpoint is not needed at all.
     await expect(catalog.apply([])).resolves.toBeUndefined();
     expect(catalog.entities).toHaveLength(0);
@@ -287,12 +290,12 @@ describe("AksCatalog", () => {
     const xEntity = catalog.entities[0];
     const yEntity = catalog.entities[1];
     expect(yEntity.metadata.labels["azure-account"]).toBe("a@example.com");
-    const yPath = writer.pathFor("t1", y.key);
+    const yPath = writer.pathFor(T1, y.key);
     const before = (await stat(yPath)).mtimeMs;
     await new Promise((r) => setTimeout(r, 15));
     await catalog.apply([{ ...y, accountIds: ["b"] }]);
     expect(xEntity.disconnect).toHaveBeenCalledTimes(1);
-    await expect(stat(writer.pathFor("t1", x.key))).rejects.toThrow();
+    await expect(stat(writer.pathFor(T1, x.key))).rejects.toThrow();
     expect(catalog.entities).toEqual([yEntity]);
     expect(yEntity.disconnect).not.toHaveBeenCalled();
     expect(yEntity.metadata.labels["azure-account"]).toBe("b@example.com");
@@ -318,7 +321,7 @@ describe("AksCatalog", () => {
     failExec = true;
     await catalog.clear();
     expect(catalog.entities).toHaveLength(0);
-    await expect(stat(writer.pathFor("t1", a.key))).rejects.toThrow();
+    await expect(stat(writer.pathFor(T1, a.key))).rejects.toThrow();
   });
 
   it("clear() still removes a connected cluster whose disconnect fails", async () => {
@@ -331,8 +334,8 @@ describe("AksCatalog", () => {
     (catalog.entities[0].disconnect as Mock).mockRejectedValueOnce(new Error("busy"));
     await catalog.clear();
     expect(catalog.entities).toHaveLength(0);
-    await expect(stat(writer.pathFor("t1", a.key))).rejects.toThrow();
-    await expect(stat(writer.pathFor("t1", b.key))).rejects.toThrow();
+    await expect(stat(writer.pathFor(T1, a.key))).rejects.toThrow();
+    await expect(stat(writer.pathFor(T1, b.key))).rejects.toThrow();
   });
 
   it("drain() waits for queued applies, a failing one included", async () => {

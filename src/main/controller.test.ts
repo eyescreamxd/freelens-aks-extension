@@ -158,6 +158,14 @@ describe("AksController.refresh", () => {
     expect(writer.remove).toHaveBeenCalledWith("t9", "gone");
   });
 
+  it("removes a file of a stored cluster key under another tenant", async () => {
+    const { controller, files, writer } = setup([{ clusters: [cluster("k1")], accounts: [account("a")] }]);
+    files.push({ tenantId: "t1", clusterKey: "k1" }, { tenantId: "t2", clusterKey: "k1" });
+    await controller.refresh();
+    expect(writer.remove).toHaveBeenCalledTimes(1);
+    expect(writer.remove).toHaveBeenCalledWith("t2", "k1");
+  });
+
   it("applyAll applies the stored clusters and then removes orphans", async () => {
     const { controller, store, files, calls } = setup();
     store.clusters = { k1: cluster("k1") };

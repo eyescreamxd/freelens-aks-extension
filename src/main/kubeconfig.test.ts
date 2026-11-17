@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -33,6 +33,11 @@ function fixture(
   };
   return b64(JSON.stringify(doc));
 }
+
+const T1 = "11111111-1111-1111-1111-111111111111";
+const T2 = "22222222-2222-2222-2222-222222222222";
+const K1 = "1".repeat(64);
+const K2 = "2".repeat(64);
 
 describe("parseAksKubeconfig", () => {
   it("extracts endpoint and decodes PEM secrets", () => {
@@ -147,61 +152,84 @@ describe("KubeconfigWriter", () => {
   });
 
   it("writes, then skips identical content", async () => {
-    const first = await writer.write("t1", "k1", "a: 1\n");
-    expect(first).toEqual({ path: join(root, "t1", "k1.yaml"), changed: true });
-    expect(writer.pathFor("t1", "k1")).toBe(first.path);
+    const first = await writer.write(T1, K1, "a: 1\n");
+    expect(first).toEqual({ path: join(root, T1, `${K1}.yaml`), changed: true });
+    expect(writer.pathFor(T1, K1)).toBe(first.path);
     const before = (await stat(first.path)).mtimeMs;
     await new Promise((r) => setTimeout(r, 20));
-    const second = await writer.write("t1", "k1", "a: 1\n");
+    const second = await writer.write(T1, K1, "a: 1\n");
     expect(second.changed).toBe(false);
     expect((await stat(first.path)).mtimeMs).toBe(before);
-    const third = await writer.write("t1", "k1", "a: 2\n");
+    const third = await writer.write(T1, K1, "a: 2\n");
     expect(third.changed).toBe(true);
-    expect(await readdir(join(root, "t1"))).toEqual(["k1.yaml"]);
+    expect(await readdir(join(root, T1))).toEqual([`${K1}.yaml`]);
   });
 
   it.skipIf(process.platform === "win32")("uses restrictive modes", async () => {
-    const { path } = await writer.write("t1", "k1", "a: 1\n");
+    const { path } = await writer.write(T1, K1, "a: 1\n");
     expect((await stat(path)).mode & 0o777).toBe(0o600);
-    expect((await stat(join(root, "t1"))).mode & 0o777).toBe(0o700);
+    expect((await stat(join(root, T1))).mode & 0o777).toBe(0o700);
   });
 
   it("remove tolerates a missing file", async () => {
-    await expect(writer.remove("t1", "nope")).resolves.toBeUndefined();
-    await writer.write("t1", "k1", "a: 1\n");
-    await writer.remove("t1", "k1");
+    await expect(writer.remove(T1, K2)).resolves.toBeUndefined();
+    await writer.write(T1, K1, "a: 1\n");
+    await writer.remove(T1, K1);
     expect(await writer.listKeys()).toEqual([]);
   });
 
   it.each([".", "..", "../x", "a/b", "a\\b", "", "t 1", "c:"])("refuses the path segment %j", (segment) => {
-    expect(() => writer.pathFor(segment, "k1")).toThrow("Invalid kubeconfig path segment");
-    expect(() => writer.pathFor("t1", segment)).toThrow("Invalid kubeconfig path segment");
+    expect(() => writer.pathFor(segment, K1)).toThrow("Invalid kubeconfig path segment");
+    expect(() => writer.pathFor(T1, segment)).toThrow("Invalid kubeconfig path segment");
+  });
+
+  it.each(["t1", "contoso.onmicrosoft.com", `${T1}x`])("refuses the tenant ID %j, which is not a GUID", (tenantId) => {
+    expect(() => writer.pathFor(tenantId, K1)).toThrow("Invalid kubeconfig path segment");
+  });
+
+  it.each(["k1", "A".repeat(64), "1".repeat(63)])(
+    "refuses the cluster key %j, which is not 64 lowercase hex",
+    (key) => {
+      expect(() => writer.pathFor(T1, key)).toThrow("Invalid kubeconfig path segment");
+    },
+  );
+
+  it.skipIf(process.platform === "win32")("tightens existing folders to 0700", async () => {
+    await mkdir(join(root, T1), { recursive: true, mode: 0o755 });
+    await chmod(root, 0o755);
+    await chmod(join(root, T1), 0o755);
+    await writer.write(T1, K1, "a\n");
+    expect((await stat(root)).mode & 0o777).toBe(0o700);
+    expect((await stat(join(root, T1))).mode & 0o777).toBe(0o700);
   });
 
   it("writes nothing outside its root for a hostile tenant ID", async () => {
-    await expect(writer.write("..", "k1", "a\n")).rejects.toThrow("Invalid kubeconfig path segment");
-    await expect(readdir(join(root, ".."))).resolves.not.toContain("k1.yaml");
+    await expect(writer.write("..", K1, "a\n")).rejects.toThrow("Invalid kubeconfig path segment");
+    await expect(readdir(join(root, ".."))).resolves.not.toContain(`${K1}.yaml`);
   });
 
   it("listKeys skips directories and files whose names are not safe segments", async () => {
-    await writer.write("t1", "k1", "a\n");
+    await writer.write(T1, K1, "a\n");
     await mkdir(join(root, "bad name"), { recursive: true });
-    await writeFile(join(root, "bad name", "k2.yaml"), "x");
-    await writeFile(join(root, "t1", "bad key.yaml"), "x");
-    expect(await writer.listKeys()).toEqual([{ tenantId: "t1", clusterKey: "k1" }]);
+    await writeFile(join(root, "bad name", `${K2}.yaml`), "x");
+    await writeFile(join(root, T1, "bad key.yaml"), "x");
+    await writeFile(join(root, T1, "k3.yaml"), "x");
+    await mkdir(join(root, "t9"), { recursive: true });
+    await writeFile(join(root, "t9", `${K2}.yaml`), "x");
+    expect(await writer.listKeys()).toEqual([{ tenantId: T1, clusterKey: K1 }]);
   });
 
   it("listKeys returns written pairs only", async () => {
     expect(await writer.listKeys()).toEqual([]);
-    await writer.write("t1", "k1", "a\n");
-    await writer.write("t2", "k2", "b\n");
-    await mkdir(join(root, "t1"), { recursive: true });
-    await writeFile(join(root, "t1", "k1.yaml.tmp-abc"), "x");
-    await writeFile(join(root, "t1", "notes.txt"), "x");
+    await writer.write(T1, K1, "a\n");
+    await writer.write(T2, K2, "b\n");
+    await mkdir(join(root, T1), { recursive: true });
+    await writeFile(join(root, T1, `${K1}.yaml.tmp-abc`), "x");
+    await writeFile(join(root, T1, "notes.txt"), "x");
     const keys = await writer.listKeys();
     expect(keys.sort((a, b) => a.tenantId.localeCompare(b.tenantId))).toEqual([
-      { tenantId: "t1", clusterKey: "k1" },
-      { tenantId: "t2", clusterKey: "k2" },
+      { tenantId: T1, clusterKey: K1 },
+      { tenantId: T2, clusterKey: K2 },
     ]);
   });
 });

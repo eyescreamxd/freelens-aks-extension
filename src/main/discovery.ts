@@ -4,13 +4,14 @@ import {
   type ClusterOverrides,
   clampConcurrency,
   type DiscoveryAccount,
+  isTenantId,
   selectAuthMode,
   selectServerKind,
   type TenantStatus,
 } from "../common/model";
 import { type ArmClient, ArmError, isAksResourceId, toAksCluster } from "./arm-client";
 import { type AccountInfo, NeedsSignInError } from "./auth";
-import { isSafeSegment, parseAksKubeconfig } from "./kubeconfig";
+import { parseAksKubeconfig } from "./kubeconfig";
 
 export type { DiscoveryAccount, TenantStatus } from "../common/model";
 
@@ -107,7 +108,7 @@ export class DiscoveryService {
     }
     for (const t of tenants) {
       // ARM content is data: a tenant ID that is not a plain segment would reach URLs and file paths.
-      if (typeof t.tenantId !== "string" || !isSafeSegment(t.tenantId)) continue;
+      if (!isTenantId(t.tenantId)) continue;
       const status: TenantStatus = { tenantId: t.tenantId, displayName: t.displayName, state: "ok" };
       account.tenants.push(status);
       let subs;

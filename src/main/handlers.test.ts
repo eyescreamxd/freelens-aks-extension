@@ -26,7 +26,7 @@ const cluster = (key: string, accountIds = ["a"]): AksCluster => ({
   key,
   resourceId: `/subscriptions/s/resourceGroups/rg/providers/Microsoft.ContainerService/managedClusters/${key}`,
   name: key,
-  tenantId: "t1",
+  tenantId: "11111111-1111-1111-1111-111111111111",
   tenantName: "T",
   subscriptionId: "s",
   subscriptionName: "S",
@@ -375,13 +375,15 @@ describe("bindHandlers", () => {
 });
 
 describe("last sign-out against a refresh in flight", () => {
+  const HEX_KEY = "1".repeat(64);
+
   it("leaves no clusters, entities, files or accounts when the older refresh finishes after it", async () => {
     const dir = await mkdtemp(join(tmpdir(), "aks-signout-"));
     try {
       const account = { accountId: "a", username: "a@example.com", state: "ok" as const, tenants: [] };
       let release!: (r: DiscoveryResult) => void;
       const results: Array<Promise<DiscoveryResult>> = [
-        Promise.resolve({ clusters: [cluster("k1")], accounts: [account] }),
+        Promise.resolve({ clusters: [cluster(HEX_KEY)], accounts: [account] }),
         new Promise((r) => {
           release = r;
         }),
@@ -435,7 +437,7 @@ describe("last sign-out against a refresh in flight", () => {
       const stale = controller.refresh();
       const signOut = handlers.signOut("a");
       await new Promise((r) => setTimeout(r, 5));
-      release({ clusters: [cluster("k1")], accounts: [account] });
+      release({ clusters: [cluster(HEX_KEY)], accounts: [account] });
       await expect(signOut).resolves.toMatchObject({ ok: true });
       await stale;
 
@@ -454,7 +456,7 @@ describe("sign-out against an admin fetch that starts while it runs", () => {
   const adminCluster = { ...cluster("k1"), aadManaged: false };
   const adminKubeconfig = Buffer.from(
     stringify({
-      clusters: [{ name: "c", cluster: { server: "https://k1:443", "certificate-authority-data": "" } }],
+      clusters: [{ name: "c", cluster: { server: "https://k1:443", "certificate-authority-data": "Q0E=" } }],
       users: [{ name: "u", user: { token: "adm-tok" } }],
     }),
   ).toString("base64");

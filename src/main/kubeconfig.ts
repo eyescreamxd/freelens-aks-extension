@@ -1,7 +1,8 @@
 import { randomBytes } from "node:crypto";
-import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parse, stringify } from "yaml";
+import { isClusterKey, isTenantId } from "../common/model";
 import { renameWithRetry } from "./fs-util";
 
 export interface ClusterEndpoint {
@@ -105,12 +106,17 @@ export function isSafeSegment(value: string): boolean {
   return SEGMENT.test(value) && value !== "." && value !== "..";
 }
 
+/** A pair this writer joins into a path: a GUID tenant ID and a 64-hex cluster key, both plain segments. */
+function isKubeconfigPair(tenantId: string, clusterKey: string): boolean {
+  return isTenantId(tenantId) && isClusterKey(clusterKey) && isSafeSegment(tenantId) && isSafeSegment(clusterKey);
+}
+
 export class KubeconfigWriter {
   constructor(private readonly rootDir: string) {}
 
-  /** Tenant IDs come from ARM and the user-writable store, so both segments are checked before joining. */
+  /** Tenant IDs come from ARM and the user-writable store: only a GUID tenant and a 64-hex key are joined. */
   pathFor(tenantId: string, clusterKey: string): string {
-    if (!isSafeSegment(tenantId) || !isSafeSegment(clusterKey)) throw new Error("Invalid kubeconfig path segment");
+    if (!isKubeconfigPair(tenantId, clusterKey)) throw new Error("Invalid kubeconfig path segment");
     return join(this.rootDir, tenantId, `${clusterKey}.yaml`);
   }
 
@@ -122,10 +128,15 @@ export class KubeconfigWriter {
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
     }
-    await mkdir(join(this.rootDir, tenantId), { recursive: true, mode: 0o700 });
+    const tenantDir = join(this.rootDir, tenantId);
+    await mkdir(tenantDir, { recursive: true, mode: 0o700 });
+    // mkdir leaves the mode of folders that already exist (an older install, a restored backup) as it was.
+    await chmod(this.rootDir, 0o700);
+    await chmod(tenantDir, 0o700);
     const tmp = `${path}.tmp-${randomBytes(6).toString("hex")}`;
     try {
-      await writeFile(tmp, data, { mode: 0o600 });
+      // `wx`: never through a file or link that is already there.
+      await writeFile(tmp, data, { mode: 0o600, flag: "wx" });
       await renameWithRetry(tmp, path);
     } catch (e) {
       await rm(tmp, { force: true });
@@ -149,10 +160,10 @@ export class KubeconfigWriter {
     }
     for (const tenant of tenants) {
       // Only names this writer could have created, so remove() never gets a path it would refuse.
-      if (!tenant.isDirectory() || !isSafeSegment(tenant.name)) continue;
+      if (!tenant.isDirectory() || !isTenantId(tenant.name)) continue;
       for (const file of await readdir(join(this.rootDir, tenant.name), { withFileTypes: true })) {
         const clusterKey = file.name.slice(0, -".yaml".length);
-        if (file.isFile() && file.name.endsWith(".yaml") && isSafeSegment(clusterKey)) {
+        if (file.isFile() && file.name.endsWith(".yaml") && isKubeconfigPair(tenant.name, clusterKey)) {
           result.push({ tenantId: tenant.name, clusterKey });
         }
       }

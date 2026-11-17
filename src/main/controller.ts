@@ -230,10 +230,12 @@ export class AksController {
     }
   }
 
+  /** Removes every file that is not the one of a stored cluster: its key under its own tenant. */
   async cleanupOrphans(): Promise<void> {
     const known = this.deps.store.clusters;
     for (const { tenantId, clusterKey } of await this.deps.writer.listKeys()) {
-      if (!Object.hasOwn(known, clusterKey)) await this.deps.writer.remove(tenantId, clusterKey);
+      const owner = Object.hasOwn(known, clusterKey) ? known[clusterKey] : undefined;
+      if (owner?.tenantId !== tenantId) await this.deps.writer.remove(tenantId, clusterKey);
     }
   }
 
