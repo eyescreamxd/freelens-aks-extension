@@ -20,6 +20,8 @@ const KEY_PATTERN = /^[A-Za-z0-9._-]{1,128}$/;
 const MAX_VALUE_BYTES = 65536;
 const FILE_VERSION = 1;
 const UNREADABLE = "Credentials file is unreadable";
+/** The temp file `write` renames into place; one left behind by a killed process holds every encrypted value. */
+const TEMP_PATTERN = /^\.credentials\.[0-9a-f]{16}\.tmp$/;
 
 type Values = Record<string, string>;
 
@@ -42,6 +44,8 @@ export interface SafeStorageCredentialsDeps {
  */
 export class SafeStorageCredentials implements CredentialsLike {
   private queue: Promise<unknown> = Promise.resolve();
+  /** Stale temps are swept once per instance, before its first write, inside the queue: never an in-flight one. */
+  private tempsSwept = false;
 
   constructor(private readonly deps: SafeStorageCredentialsDeps) {}
 
@@ -163,6 +167,11 @@ export class SafeStorageCredentials implements CredentialsLike {
     const dir = path.dirname(filePath);
     const temp = path.join(dir, `.credentials.${randomBytes(8).toString("hex")}.tmp`);
     await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+    if (!this.tempsSwept) {
+      this.tempsSwept = true;
+      // Best effort: a residue that cannot be removed now must not block the write; a purge tries again.
+      await removeMatching(dir, (name) => TEMP_PATTERN.test(name)).catch(() => undefined);
+    }
     try {
       const handle = await fs.open(temp, "wx", 0o600);
       try {
@@ -181,12 +190,16 @@ export class SafeStorageCredentials implements CredentialsLike {
 }
 
 /**
- * Deletes the `<file>.unreadable-*` copies next to `filePath`. They hold every encrypted value the file had, so the
- * last sign-out and a switch to the host store remove them like the file itself. Never names other files.
+ * Deletes the `<file>.unreadable-*` copies and the write temps (`.credentials.<16 hex>.tmp`) next to `filePath`. Both
+ * hold every encrypted value the file had, so the last sign-out and a switch to the host store remove them like the
+ * file itself. Never names other files. Callers run it where no write of theirs is in flight.
  */
 export async function removeQuarantined(filePath: string): Promise<void> {
-  const dir = path.dirname(filePath);
   const prefix = `${path.basename(filePath)}.unreadable-`;
+  await removeMatching(path.dirname(filePath), (name) => name.startsWith(prefix) || TEMP_PATTERN.test(name));
+}
+
+async function removeMatching(dir: string, matches: (name: string) => boolean): Promise<void> {
   let names: string[];
   try {
     names = await fs.readdir(dir);
@@ -195,7 +208,7 @@ export async function removeQuarantined(filePath: string): Promise<void> {
     throw new Error("Could not list the credentials folder");
   }
   for (const name of names) {
-    if (name.startsWith(prefix)) await fs.rm(path.join(dir, name), { force: true });
+    if (matches(name)) await fs.rm(path.join(dir, name), { force: true });
   }
 }
 

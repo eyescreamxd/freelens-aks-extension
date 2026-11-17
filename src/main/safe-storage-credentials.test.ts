@@ -237,6 +237,28 @@ describe("SafeStorageCredentials", () => {
       expect(await c.get("k")).toBe("v");
     });
 
+    it("purgeQuarantine removes write temps left by an interrupted write", async () => {
+      const dirPath = path.dirname(filePath);
+      await fs.mkdir(dirPath, { recursive: true });
+      await fs.writeFile(path.join(dirPath, ".credentials.0123456789abcdef.tmp"), "enc-residue");
+      await fs.writeFile(path.join(dirPath, ".credentials.notahexname.tmp"), "kept");
+      await make().purgeQuarantine();
+      expect(await fs.readdir(dirPath)).toEqual([".credentials.notahexname.tmp"]);
+    });
+
+    it("sweeps stale write temps before the first write of an instance", async () => {
+      const dirPath = path.dirname(filePath);
+      await fs.mkdir(dirPath, { recursive: true });
+      await fs.writeFile(path.join(dirPath, ".credentials.fedcba9876543210.tmp"), "enc-residue");
+      const c = make();
+      await c.set("k", "v");
+      expect(await fs.readdir(dirPath)).toEqual(["credentials.json"]);
+      // A later residue (another instance) is left to the next instance or purge: this one sweeps once.
+      await fs.writeFile(path.join(dirPath, ".credentials.0000000000000000.tmp"), "x");
+      await c.set("k2", "v2");
+      expect((await fs.readdir(dirPath)).sort()).toEqual([".credentials.0000000000000000.tmp", "credentials.json"]);
+    });
+
     it("purgeQuarantine works when the folder does not exist", async () => {
       await expect(make().purgeQuarantine()).resolves.toBeUndefined();
     });

@@ -41,6 +41,7 @@ describe("resolveCredentials", () => {
 
   it("deletes moved-aside fallback files too when the host store wins", async () => {
     await fs.writeFile(path.join(folder, "credentials.json.unreadable-20261117T102030456Z"), "enc");
+    await fs.writeFile(path.join(folder, ".credentials.0123456789abcdef.tmp"), "enc");
     await fs.writeFile(path.join(folder, "notes.txt"), "kept");
     await resolveCredentials({
       hostCredentials: { forExtension: () => ({}) as CredentialsLike },
