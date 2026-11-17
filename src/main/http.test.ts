@@ -104,6 +104,54 @@ describe("createMsalNetworkClient", () => {
     }
   });
 
+  /** A fetch whose response headers arrive at once and whose body never ends unless the request is aborted. */
+  const hangingBody = () =>
+    vi.fn(async (_url: string, init?: RequestInit) => {
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('{"access_token":'));
+          init?.signal?.addEventListener("abort", () => controller.error(new DOMException("aborted", "AbortError")));
+        },
+      });
+      return new Response(body, { status: 200 });
+    });
+
+  it("keeps the timeout running while the response body is read", async () => {
+    vi.useFakeTimers();
+    try {
+      const client = createMsalNetworkClient(asFetch(hangingBody()));
+      const pending = client.sendPostRequestAsync("https://login.example/token", { body: "grant_type=x" });
+      const assertion = expect(pending).rejects.toMatchObject({ errorCode: "network_error" });
+      await vi.advanceTimersByTimeAsync(30_000);
+      await assertion;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("bounds a GET at 30 seconds when MSAL passes no timeout", async () => {
+    vi.useFakeTimers();
+    try {
+      let signal: AbortSignal | undefined;
+      const fetch = vi.fn(
+        (_url: string, init?: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            signal = init?.signal ?? undefined;
+            init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+          }),
+      );
+      const client = createMsalNetworkClient(asFetch(fetch));
+      const pending = client.sendGetRequestAsync("https://login.example/x");
+      const assertion = expect(pending).rejects.toMatchObject({ errorCode: "network_error" });
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await assertion;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("rejects an unparsable body without echoing it", async () => {
     const fetch = vi.fn(async () => new Response("<html>SECRET</html>", { status: 200 }));
     const client = createMsalNetworkClient(asFetch(fetch));
