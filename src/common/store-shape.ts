@@ -22,22 +22,17 @@ export function toStringList(value: unknown): string[] {
   return Array.isArray(value) ? value.filter(isString) : [];
 }
 
-function isCluster(key: string, c: unknown): c is AksCluster {
+/** Fields that identify or reach the cluster: an entry without them is dropped. */
+const STRICT_STRINGS = ["resourceId", "subscriptionId", "resourceGroup", "kubernetesVersion"];
+/** Fields shown in labels only: a missing one becomes an empty string. */
+const DISPLAY_STRINGS = ["name", "tenantName", "subscriptionName", "location"] as const;
+const BOOLEANS = ["aadManaged", "aadLegacy", "azureRbac", "localAccountsDisabled", "privateCluster"];
+
+function isCluster(key: string, c: unknown): c is Record<string, unknown> {
   if (!isRecord(c) || c.key !== key || !isClusterKey(key) || !isTenantId(c.tenantId)) return false;
-  const strings = [
-    "resourceId",
-    "name",
-    "tenantName",
-    "subscriptionId",
-    "subscriptionName",
-    "resourceGroup",
-    "location",
-    "kubernetesVersion",
-  ];
-  const booleans = ["aadManaged", "aadLegacy", "azureRbac", "localAccountsDisabled", "privateCluster"];
   return (
-    strings.every((f) => isString(c[f])) &&
-    booleans.every((f) => isBoolean(c[f])) &&
+    STRICT_STRINGS.every((f) => isString(c[f])) &&
+    BOOLEANS.every((f) => isBoolean(c[f])) &&
     POWER_STATES.includes(c.powerState as AksCluster["powerState"]) &&
     (c.fqdn === undefined || isDnsHostname(c.fqdn)) &&
     (c.privateFqdn === undefined || isDnsHostname(c.privateFqdn)) &&
@@ -52,13 +47,18 @@ export function toClusters(value: unknown): Record<string, AksCluster> {
   if (!isRecord(value)) return out;
   // A key must be 64 hex, so `__proto__` from the file never becomes an assignment target.
   for (const [key, c] of Object.entries(value)) {
-    if (isCluster(key, c)) out[key] = c;
+    if (!isCluster(key, c)) continue;
+    const display = Object.fromEntries(DISPLAY_STRINGS.map((f) => [f, isString(c[f]) ? c[f] : ""]));
+    out[key] = { ...c, ...display } as unknown as AksCluster;
   }
   return out;
 }
 
-/** An https server whose host is the cluster's fqdn or private fqdn, with a CA. */
-function isEndpoint(ep: unknown, c: AksCluster): ep is { server: string; certificateAuthorityData: string } {
+/** An https server whose host is the cluster's fqdn or private fqdn, with a CA. Discovery and load share it. */
+export function isClusterEndpoint(
+  ep: unknown,
+  c: Pick<AksCluster, "fqdn" | "privateFqdn">,
+): ep is { server: string; certificateAuthorityData: string } {
   if (!isRecord(ep) || !isString(ep.server) || !isString(ep.certificateAuthorityData)) return false;
   if (ep.certificateAuthorityData === "") return false;
   let url: URL;
@@ -85,7 +85,7 @@ export function toClusterInfo(value: unknown, clusters: Record<string, AksCluste
     const endpoints: ClusterInfo["endpoints"] = {};
     for (const kind of SERVER_KINDS) {
       const ep = info.endpoints[kind];
-      if (isEndpoint(ep, clusters[key])) {
+      if (isClusterEndpoint(ep, clusters[key])) {
         endpoints[kind] = { server: ep.server, certificateAuthorityData: ep.certificateAuthorityData };
       }
     }

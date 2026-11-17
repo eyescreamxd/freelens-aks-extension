@@ -35,6 +35,10 @@ interface FakeData {
 
 type CredFn = (resourceId: string) => Promise<string>;
 
+/** The public server of a cluster made by `mc`: its fqdn. */
+const serverOf = (resourceId: string): string => `https://${resourceId.split("/").pop()}.hcp.example.io:443`;
+const A_SERVER = "https://a.hcp.example.io:443";
+
 function fakeArm(d: FakeData, cred: { user?: CredFn; admin?: CredFn } = {}) {
   return {
     listTenants: vi.fn(async () => {
@@ -52,10 +56,10 @@ function fakeArm(d: FakeData, cred: { user?: CredFn; admin?: CredFn } = {}) {
       return v;
     }),
     listUserCredential: vi.fn(async (_t: string, id: string, _kind: string) =>
-      cred.user ? cred.user(id) : kubeconfig("https://u:443"),
+      cred.user ? cred.user(id) : kubeconfig(serverOf(id)),
     ),
     listAdminCredential: vi.fn(async (_t: string, id: string, _kind: string) =>
-      cred.admin ? cred.admin(id) : kubeconfig("https://a:443"),
+      cred.admin ? cred.admin(id) : kubeconfig(serverOf(id)),
     ),
   };
 }
@@ -193,7 +197,7 @@ describe("DiscoveryService", () => {
     expect(arm.listUserCredential).toHaveBeenCalledWith(G1, expect.any(String), "public");
     expect(setInfo).toHaveBeenCalledTimes(1);
     expect(Object.values(info)[0].endpoints.public).toEqual({
-      server: "https://u:443",
+      server: A_SERVER,
       certificateAuthorityData: "Q0E=",
     });
     await svc.refresh();
@@ -201,15 +205,32 @@ describe("DiscoveryService", () => {
   });
 
   it("requests the private kind when the cluster only has a private fqdn", async () => {
-    const arm = one({
-      fqdn: undefined,
-      privateFQDN: "a.privatelink.io",
-      apiServerAccessProfile: { enablePrivateCluster: true },
-    });
+    const arm = one(
+      {
+        fqdn: undefined,
+        privateFQDN: "a.privatelink.io",
+        apiServerAccessProfile: { enablePrivateCluster: true },
+      },
+      { user: async () => kubeconfig("https://a.privatelink.io:443") },
+    );
     const { svc, info } = setup({ a: arm });
     await svc.refresh();
     expect(arm.listUserCredential).toHaveBeenCalledWith(G1, expect.any(String), "private");
     expect(Object.keys(Object.values(info)[0].endpoints)).toEqual(["private"]);
+  });
+
+  it.each([
+    ["another host", "https://evil.example.io:443"],
+    ["http", "http://a.hcp.example.io:443"],
+    ["a path", "https://a.hcp.example.io:443/x"],
+  ])("stores a fixed error, not the endpoint, when the credential names %s", async (_name, server) => {
+    const arm = one({}, { user: async () => kubeconfig(server) });
+    const { svc, info } = setup({ a: arm });
+    await svc.refresh();
+    expect(Object.values(info)[0]).toEqual({
+      endpoints: {},
+      error: "Cluster credential names an unexpected server",
+    });
   });
 
   it("falls back to admin credentials on 403 in admin mode and stores only the endpoint", async () => {
@@ -218,7 +239,7 @@ describe("DiscoveryService", () => {
     await svc.refresh();
     expect(arm.listAdminCredential).toHaveBeenCalledTimes(1);
     const stored = Object.values(info)[0];
-    expect(stored).toEqual({ endpoints: { public: { server: "https://a:443", certificateAuthorityData: "Q0E=" } } });
+    expect(stored).toEqual({ endpoints: { public: { server: A_SERVER, certificateAuthorityData: "Q0E=" } } });
     const text = JSON.stringify(stored);
     expect(text).not.toContain("SECRET-TOKEN");
     expect(text).not.toContain("clientKeyData");
@@ -324,7 +345,7 @@ describe("DiscoveryService", () => {
           peak = Math.max(peak, active);
           await new Promise((r) => setTimeout(r, 5));
           active--;
-          return kubeconfig("https://u:443");
+          return kubeconfig(A_SERVER);
         },
       },
     );
@@ -366,6 +387,6 @@ describe("DiscoveryService", () => {
     await svc.refreshClusterConfig(r.clusters[0]);
     expect(arm.listUserCredential).toHaveBeenCalledTimes(2);
     expect(info[key].error).toBeUndefined();
-    expect(info[key].endpoints.public?.server).toBe("https://u:443");
+    expect(info[key].endpoints.public?.server).toBe(A_SERVER);
   });
 });

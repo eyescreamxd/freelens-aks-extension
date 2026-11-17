@@ -9,6 +9,7 @@ import {
   selectServerKind,
   type TenantStatus,
 } from "../common/model";
+import { isClusterEndpoint } from "../common/store-shape";
 import { type ArmClient, ArmError, isAksResourceId, toAksCluster } from "./arm-client";
 import { type AccountInfo, NeedsSignInError } from "./auth";
 import { parseAksKubeconfig } from "./kubeconfig";
@@ -41,6 +42,7 @@ export interface DiscoveryDeps {
 }
 
 const NO_ACCESS = "no access to cluster config";
+const UNEXPECTED_SERVER = "Cluster credential names an unexpected server";
 const SOME_SUBSCRIPTIONS_FAILED = "Some subscriptions could not be listed";
 
 const isDenied = (e: unknown): boolean => e instanceof ArmError && (e.status === 401 || e.status === 403);
@@ -109,7 +111,7 @@ export class DiscoveryService {
     for (const t of tenants) {
       // ARM content is data: a tenant ID that is not a plain segment would reach URLs and file paths.
       if (!isTenantId(t.tenantId)) continue;
-      const status: TenantStatus = { tenantId: t.tenantId, displayName: t.displayName, state: "ok" };
+      const status: TenantStatus = { tenantId: t.tenantId, displayName: t.displayName ?? "", state: "ok" };
       account.tenants.push(status);
       let subs;
       try {
@@ -147,6 +149,11 @@ export class DiscoveryService {
     const arm = this.deps.armFor(c.accountIds[0]);
     const store = (base64: string): void => {
       const { endpoint } = parseAksKubeconfig(base64);
+      // The same check as on load, so a stored endpoint never disappears at the next start.
+      if (!isClusterEndpoint(endpoint, c)) {
+        this.deps.setInfo(c.key, { endpoints: {}, error: UNEXPECTED_SERVER });
+        return;
+      }
       this.deps.setInfo(c.key, { endpoints: { [kind]: endpoint } });
     };
     try {

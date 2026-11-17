@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { toAksCluster } from "../main/arm-client";
 import { type AksCluster, AZURE_CLI_CLIENT_ID } from "./model";
 import { AksStore } from "./store";
 
@@ -101,11 +102,39 @@ describe("AksStore load checks", () => {
     ["a tenant that is not a GUID", { [KEY]: cluster(KEY, { tenantId: "../x" }) }],
     ["an fqdn that is not a host name", { [KEY]: cluster(KEY, { fqdn: "evil.example/x" }) }],
     ["no accounts", { [KEY]: cluster(KEY, { accountIds: [] }) }],
-    ["a missing field", { [KEY]: { ...cluster(KEY), name: undefined } }],
+    ["a missing field", { [KEY]: { ...cluster(KEY), resourceGroup: undefined } }],
     ["an unknown power state", { [KEY]: { ...cluster(KEY), powerState: "On" } }],
     ["not an object", { [KEY]: "x" }],
   ])("drops a cluster with %s", (_name, clusters) => {
     expect(loaded({ clusters }).clusters).toEqual({});
+  });
+
+  it("keeps a cluster whose display names are missing, with empty strings", () => {
+    const { tenantName: _t, name: _n, ...rest } = cluster(KEY);
+    const s = loaded({ clusters: { [KEY]: rest } });
+    expect(s.clusters[KEY]).toMatchObject({ tenantName: "", name: "" });
+  });
+
+  it("still drops a cluster without a resource ID", () => {
+    const { resourceId: _r, ...rest } = cluster(KEY);
+    expect(loaded({ clusters: { [KEY]: rest } }).clusters).toEqual({});
+  });
+
+  it("keeps a discovered cluster of a tenant without a display name across a save and load", () => {
+    const discovered = toAksCluster(
+      { tenantId: TENANT },
+      { subscriptionId: "s", tenantId: TENANT, state: "Enabled" },
+      {
+        id: "/subscriptions/s/resourceGroups/rg/providers/Microsoft.ContainerService/managedClusters/c",
+        name: "c",
+        location: "westeurope",
+        properties: { fqdn: "c.hcp.westeurope.azmk8s.io" },
+      },
+      KEY,
+      "a",
+    );
+    const s = loaded({ clusters: JSON.parse(JSON.stringify({ [KEY]: discovered })) });
+    expect(Object.keys(s.clusters)).toEqual([KEY]);
   });
 
   const info = (server: string, certificateAuthorityData = CA) => ({

@@ -340,6 +340,22 @@ describe("toAksCluster", () => {
     expect(c.privateCluster).toBe(false);
   });
 
+  it("gives missing display names an empty string and drops an fqdn that is not a host name", () => {
+    const c = toAksCluster(
+      { tenantId: "t1" },
+      { subscriptionId: "s1", tenantId: "t1", state: "Enabled" },
+      { id, properties: { fqdn: "not a host", privateFQDN: "priv.example.io" } } as never,
+      "k",
+      "a",
+    );
+    expect(c.tenantName).toBe("");
+    expect(c.subscriptionName).toBe("");
+    expect(c.name).toBe("");
+    expect(c.location).toBe("");
+    expect(c.fqdn).toBeUndefined();
+    expect(c.privateFqdn).toBe("priv.example.io");
+  });
+
   it("marks legacy AAD", () => {
     const c = toAksCluster(t, s, { id, name: "c1", location: "x", properties: { aadProfile: {} } }, "k", "a");
     expect(c.aadLegacy).toBe(true);

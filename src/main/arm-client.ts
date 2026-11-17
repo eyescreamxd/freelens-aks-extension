@@ -1,16 +1,17 @@
-import type { AksCluster, ServerKind } from "../common/model";
+import { type AksCluster, isDnsHostname, type ServerKind } from "../common/model";
 
 export type Fetch = typeof globalThis.fetch;
 export type GetArmToken = (tenantId: string | undefined) => Promise<string>;
 
 export interface ArmTenant {
   tenantId: string;
-  displayName: string;
+  /** Optional in ARM: a tenant may have none. */
+  displayName?: string;
 }
 
 export interface ArmSubscription {
   subscriptionId: string;
-  displayName: string;
+  displayName?: string;
   tenantId: string;
   state: string;
 }
@@ -245,13 +246,14 @@ export function toAksCluster(
   return {
     key,
     resourceId: m.id,
-    name: m.name,
+    // Display names are data for labels only: a missing one is empty, never a dropped cluster.
+    name: str(m.name) ?? "",
     tenantId: t.tenantId,
-    tenantName: t.displayName,
+    tenantName: str(t.displayName) ?? "",
     subscriptionId: s.subscriptionId,
-    subscriptionName: s.displayName,
+    subscriptionName: str(s.displayName) ?? "",
     resourceGroup: rg,
-    location: m.location,
+    location: str(m.location) ?? "",
     kubernetesVersion: str(p.kubernetesVersion) ?? "",
     powerState: code === "Running" || code === "Stopped" ? code : "Unknown",
     aadManaged: aad?.managed === true,
@@ -259,8 +261,9 @@ export function toAksCluster(
     azureRbac: aad?.enableAzureRBAC === true,
     localAccountsDisabled: p.disableLocalAccounts === true,
     privateCluster: asRecord(p.apiServerAccessProfile)?.enablePrivateCluster === true,
-    fqdn: str(p.fqdn),
-    privateFqdn: str(p.privateFQDN),
+    // Servers are built from these: anything but a DNS host name is dropped here, as on load.
+    fqdn: isDnsHostname(p.fqdn) ? p.fqdn : undefined,
+    privateFqdn: isDnsHostname(p.privateFQDN) ? p.privateFQDN : undefined,
     accountIds: [accountId],
   };
 }
