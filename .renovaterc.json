@@ -65,7 +65,7 @@
       ],
       "matchManagers": ["npm"],
       "matchDepTypes": ["dependencies", "devDependencies"],
-      "matchPackageNames": ["!@freelensapp/**", "!yaml"],
+      "matchPackageNames": ["!@freelensapp/**", "!@azure/msal-node", "!yaml"],
       "overrideDatasource": "custom.freelens-catalog",
       "rangeStrategy": "replace",
       "minimumReleaseAge": "0 days",
