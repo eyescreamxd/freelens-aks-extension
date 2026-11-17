@@ -220,6 +220,7 @@ export default class AksMain extends Main.LensExtension {
           getOverrides,
           getInfo,
           onNeedsSignIn: (accountId, tenantId) => controller.markNeedsSignIn(accountId, tenantId),
+          needsSignIn: (accountId, tenantId) => controller.needsSignIn(accountId, tenantId),
         });
         bind(
           createHandlers({

@@ -137,6 +137,14 @@ export class AksController {
     this.update({ accounts });
   }
 
+  /** The account, or its tenant, was last seen asking for a new sign-in. Reads the live state, no copy. */
+  needsSignIn(accountId: string, tenantId: string): boolean {
+    const account = this.state.accounts.find((a) => a.accountId === accountId);
+    if (account === undefined) return false;
+    if (account.state === "needs-sign-in") return true;
+    return account.tenants.some((t) => t.tenantId === tenantId && t.state === "needs-sign-in");
+  }
+
   dropAccount(accountId: string): void {
     this.update({ accounts: this.state.accounts.filter((a) => a.accountId !== accountId) });
   }

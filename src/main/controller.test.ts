@@ -242,6 +242,27 @@ describe("AksController.exclusive", () => {
   });
 });
 
+describe("AksController.needsSignIn", () => {
+  it("is true for an account or a tenant that needs sign-in, and false for an error", () => {
+    const { controller } = setup();
+    controller.update({
+      accounts: [
+        { ...account("a"), state: "needs-sign-in" },
+        account("b", [
+          { tenantId: "t1", displayName: "T1", state: "needs-sign-in" },
+          { tenantId: "t2", displayName: "T2", state: "error", error: "x" },
+        ]),
+        { ...account("c"), state: "error" },
+      ],
+    });
+    expect(controller.needsSignIn("a", "t9")).toBe(true);
+    expect(controller.needsSignIn("b", "t1")).toBe(true);
+    expect(controller.needsSignIn("b", "t2")).toBe(false);
+    expect(controller.needsSignIn("c", "t1")).toBe(false);
+    expect(controller.needsSignIn("unknown", "t1")).toBe(false);
+  });
+});
+
 describe("AksController.dropAccount", () => {
   it("removes the account from the status", async () => {
     const { controller } = setup([{ clusters: [], accounts: [account("a"), account("b")] }]);

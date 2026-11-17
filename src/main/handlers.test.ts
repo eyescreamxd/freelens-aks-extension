@@ -461,6 +461,7 @@ describe("sign-out against an admin fetch that starts while it runs", () => {
       getOverrides: () => undefined,
       getInfo: () => ({ endpoints: { public: { server: "https://k1:443", certificateAuthorityData: "" } } }),
       onNeedsSignIn: vi.fn(),
+      needsSignIn: () => false,
     });
     const { deps } = setup({ signOut: { last: true } });
     return { values, secrets, broker, deps, listAdminCredential, release };

@@ -19,6 +19,8 @@ export interface CredentialBrokerDeps {
   getOverrides: (key: string) => ClusterOverrides | undefined;
   getInfo: (key: string) => ClusterInfo | undefined;
   onNeedsSignIn: (accountId: string, tenantId?: string) => void;
+  /** True while discovery says the account, or its access to the tenant, needs a new sign-in. */
+  needsSignIn: (accountId: string, tenantId: string) => boolean;
   now?: () => Date;
 }
 
@@ -47,6 +49,8 @@ function toStatus(secret: AdminSecret, expiry: Date | undefined): ExecCredential
   if (expiry !== undefined) status.expirationTimestamp = expiry.toISOString();
   return status;
 }
+
+const SIGN_IN_AGAIN = "Sign in to Azure again in Freelens (AKS connector)";
 
 /** Thrown to a request whose admin fetch was overtaken by a reset or a sign-out; nothing was cached. */
 const RESET_DURING_FETCH = "Admin credentials were reset during the request; try again";
@@ -128,7 +132,7 @@ export class CredentialBroker {
     } catch (error) {
       if (error instanceof NeedsSignInError) {
         this.deps.onNeedsSignIn(accountId, cluster.tenantId);
-        throw new Error("Sign in to Azure again in Freelens (AKS connector)");
+        throw new Error(SIGN_IN_AGAIN);
       }
       throw error;
     }
@@ -156,6 +160,8 @@ export class CredentialBroker {
     overrides: ClusterOverrides | undefined,
     accountId: string,
   ): Promise<ExecCredentialStatus> {
+    // An account that must sign in again may have lost access; its cached admin secret is not handed out meanwhile.
+    if (this.deps.needsSignIn(accountId, cluster.tenantId)) throw new Error(SIGN_IN_AGAIN);
     const generation = this.generationOf(key);
     const cached = await this.deps.secrets.getAdmin(key);
     // A reset queued its delete behind this read: the secret it read is the one being removed.

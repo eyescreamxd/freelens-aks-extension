@@ -72,9 +72,12 @@ function setup(
     now?: Date;
     /** Awaited inside every cache read, to interleave a reset with it. */
     beforeGet?: () => Promise<void>;
+    needsSignIn?: boolean;
   } = {},
 ) {
   const store = new Map<string, AdminSecret>();
+  const getAdminCalls = vi.fn();
+  const needsSignIn = vi.fn((_accountId: string, _tenantId: string) => opts.needsSignIn ?? false);
   const getToken = vi.fn(async () => ({ token: "entra-tok", expiresOn: new Date("2030-01-01T00:00:00Z") }));
   const listAdminCredential = vi.fn(async () => kubeconfigB64());
   const armFor = vi.fn((_: string) => ({ listAdminCredential }));
@@ -85,6 +88,7 @@ function setup(
     armFor,
     secrets: {
       getAdmin: async (k) => {
+        getAdminCalls(k);
         await opts.beforeGet?.();
         return store.get(k);
       },
@@ -95,9 +99,10 @@ function setup(
     getOverrides: () => opts.o,
     getInfo: () => opts.info ?? okInfo,
     onNeedsSignIn,
+    needsSignIn,
     now: () => opts.now ?? new Date("2026-11-17T00:00:00Z"),
   });
-  return { broker, store, getToken, listAdminCredential, armFor, onNeedsSignIn };
+  return { broker, store, getToken, listAdminCredential, armFor, onNeedsSignIn, needsSignIn, getAdminCalls };
 }
 
 describe("CredentialBroker entra", () => {
@@ -154,6 +159,7 @@ describe("CredentialBroker rejections", () => {
         getOverrides: () => undefined,
         getInfo: () => info,
         onNeedsSignIn: vi.fn(),
+        needsSignIn: () => false,
       });
       await expect(broker.resolve("k1")).rejects.toThrow("No access to this cluster's configuration");
       expect(s.listAdminCredential).not.toHaveBeenCalled();
@@ -196,6 +202,21 @@ describe("CredentialBroker admin", () => {
     expect(s.listAdminCredential).toHaveBeenCalledWith("t1", cluster().resourceId, "public");
     expect(s.armFor).toHaveBeenCalledWith("a");
     expect(s.store.get("k1")?.clientCertificateData).toBe(CERT_PEM);
+  });
+
+  it("refuses a cached admin secret while the account must sign in again, without reading the cache", async () => {
+    const s = setup({ ...admin, needsSignIn: true });
+    s.store.set("k1", { token: "cached-adm-tok" });
+    await expect(s.broker.resolve("k1")).rejects.toThrow("Sign in to Azure again in Freelens (AKS connector)");
+    expect(s.needsSignIn).toHaveBeenCalledWith("a", "t1");
+    expect(s.getAdminCalls).not.toHaveBeenCalled();
+    expect(s.listAdminCredential).not.toHaveBeenCalled();
+  });
+
+  it("serves the cached admin secret when the account is signed in", async () => {
+    const s = setup({ ...admin, needsSignIn: false });
+    s.store.set("k1", { token: "cached-adm-tok" });
+    await expect(s.broker.resolve("k1")).resolves.toEqual({ token: "cached-adm-tok" });
   });
 
   it("uses the cache without calling ARM", async () => {
