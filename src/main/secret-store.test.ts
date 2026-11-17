@@ -141,4 +141,21 @@ describe("SecretStore nonce, admin, clearAll", () => {
     await store.clearAll();
     expect(await creds.keys()).toEqual([]);
   });
+
+  it("clearAll waits for an in-flight MSAL write", async () => {
+    const { creds } = createFake();
+    const store = new SecretStore(creds);
+    const w = store.writeMsalCache("a".repeat(130_000));
+    const c = store.clearAll();
+    await Promise.all([w, c]);
+    expect(await creds.keys()).toEqual([]);
+  });
+
+  it("parallel getOrCreateNonce calls agree with the stored nonce", async () => {
+    const { creds, data } = createFake();
+    const store = new SecretStore(creds);
+    const [a, b] = await Promise.all([store.getOrCreateNonce(), store.getOrCreateNonce()]);
+    expect(a).toBe(b);
+    expect(data.get("helper.nonce")).toBe(a);
+  });
 });

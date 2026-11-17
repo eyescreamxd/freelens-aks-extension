@@ -101,20 +101,28 @@ export class SecretStore {
     return this.creds.delete(adminKey(clusterKey));
   }
 
-  async getOrCreateNonce(): Promise<string> {
-    const existing = await this.creds.get(NONCE_KEY);
-    if (existing !== undefined) return existing;
-    return this.rotateNonce();
+  getOrCreateNonce(): Promise<string> {
+    return this.enqueue(async () => {
+      const existing = await this.creds.get(NONCE_KEY);
+      if (existing !== undefined) return existing;
+      return this.storeNewNonce();
+    });
   }
 
-  async rotateNonce(): Promise<string> {
+  rotateNonce(): Promise<string> {
+    return this.enqueue(() => this.storeNewNonce());
+  }
+
+  private async storeNewNonce(): Promise<string> {
     const nonce = randomBytes(32).toString("hex");
     await this.creds.set(NONCE_KEY, nonce);
     return nonce;
   }
 
-  async clearAll(): Promise<void> {
-    for (const key of await this.creds.keys()) await this.creds.delete(key);
+  clearAll(): Promise<void> {
+    return this.enqueue(async () => {
+      for (const key of await this.creds.keys()) await this.creds.delete(key);
+    });
   }
 }
 
