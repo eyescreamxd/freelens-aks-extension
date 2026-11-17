@@ -430,6 +430,27 @@ describe("AksController.forgetClusters", () => {
   });
 });
 
+describe("AksController admin caches when the catalog apply fails", () => {
+  it("still forgets the admin cache of vanished clusters in a refresh", async () => {
+    const { controller, catalog, removedClusters } = setup([
+      { clusters: [cluster("k1"), cluster("k2")], accounts: [account("a")] },
+      { clusters: [cluster("k2")], accounts: [account("a")] },
+    ]);
+    await controller.refresh();
+    catalog.apply.mockRejectedValueOnce(new Error("Credential endpoint is not running"));
+    await expect(controller.refresh()).rejects.toThrow("Credential endpoint is not running");
+    expect(removedClusters).toEqual([["k1"]]);
+  });
+
+  it("still forgets the admin cache in forgetClusters", async () => {
+    const { controller, store, catalog, removedClusters } = setup();
+    store.clusters = { k1: cluster("k1") };
+    catalog.apply.mockRejectedValueOnce(new Error("disk full"));
+    await expect(controller.forgetClusters()).rejects.toThrow("disk full");
+    expect(removedClusters).toEqual([["k1"]]);
+  });
+});
+
 describe("AksController.dispose", () => {
   it("starts no refresh after dispose", async () => {
     const { controller, discovery } = setup([{ clusters: [cluster("k1")], accounts: [] }]);

@@ -207,8 +207,12 @@ export class AksController {
   async forgetClusters(): Promise<void> {
     const forgotten = Object.keys(this.deps.store.clusters);
     this.deps.store.setClusters({});
-    await this.applyAll();
-    if (forgotten.length > 0) await this.deps.onClustersRemoved?.(forgotten);
+    try {
+      await this.applyAll();
+    } finally {
+      // The store no longer lists them, so a later run could not find them again: forget their admin cache now.
+      if (forgotten.length > 0) await this.deps.onClustersRemoved?.(forgotten);
+    }
   }
 
   async cleanupOrphans(): Promise<void> {
@@ -255,9 +259,13 @@ export class AksController {
       this.deps.store.setLastRefresh(lastRefresh);
       // Labels read usernames, so accounts go first.
       this.state = { ...this.state, accounts: result.accounts, lastRefresh };
-      await this.applyAll();
-      // A deleted cluster, or one the accounts lost access to, keeps no admin certificate behind.
-      if (vanished.length > 0) await this.deps.onClustersRemoved?.(vanished);
+      try {
+        await this.applyAll();
+      } finally {
+        // A deleted cluster, or one the accounts lost access to, keeps no admin certificate behind, even when the
+        // apply failed: the store no longer lists it, so the next run would not see it vanish.
+        if (vanished.length > 0) await this.deps.onClustersRemoved?.(vanished);
+      }
       this.update({ refreshing: false, error: undefined });
     } catch (error) {
       // An overtaken run's error is about state that no longer exists: do not show it.
