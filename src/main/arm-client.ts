@@ -41,8 +41,15 @@ const MAX_PAGES = 100;
 /** A server-sent Retry-After longer than this is cut down, so one throttled call cannot stall a refresh. */
 const MAX_RETRY_AFTER_MS = 30_000;
 
-const AKS_RESOURCE_ID =
-  /^\/subscriptions\/[^/?#@]+\/resourceGroups\/[^/?#@]+\/providers\/Microsoft\.ContainerService\/managedClusters\/[^/?#@]+$/i;
+/**
+ * One path segment: no separator, query, fragment, userinfo, percent-escape, backslash, whitespace or control
+ * character, and not `.` or `..`, so WHATWG URL parsing cannot move the request out of the ID's path.
+ */
+const SEGMENT = String.raw`(?!\.{1,2}(?:/|$))[^/?#@%\\\s\x00-\x1f\x7f]+`;
+const AKS_RESOURCE_ID = new RegExp(
+  String.raw`^/subscriptions/${SEGMENT}/resourceGroups/${SEGMENT}/providers/Microsoft\.ContainerService/managedClusters/${SEGMENT}$`,
+  "i",
+);
 
 /**
  * True for the ID of an AKS managed cluster. ARM content and the user-writable store are data, and the ID is joined

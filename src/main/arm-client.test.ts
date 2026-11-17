@@ -247,6 +247,11 @@ describe("ArmClient", () => {
 describe("isAksResourceId", () => {
   it("accepts a managed cluster ID in any letter case", () => {
     expect(isAksResourceId(RID)).toBe(true);
+    expect(
+      isAksResourceId(
+        "/subscriptions/s/resourceGroups/rg.(dev)_1/providers/Microsoft.ContainerService/managedClusters/c-1",
+      ),
+    ).toBe(true);
     expect(isAksResourceId(RID.toLowerCase())).toBe(true);
   });
 
@@ -257,6 +262,14 @@ describe("isAksResourceId", () => {
       `${RID}/x`,
       `${RID}#f`,
       "/subscriptions/s@h/resourceGroups/rg/providers/Microsoft.ContainerService/managedClusters/c",
+      "/subscriptions/s/resourceGroups/rg/providers/Microsoft.ContainerService/managedClusters/..",
+      "/subscriptions/s/resourceGroups/rg/providers/Microsoft.ContainerService/managedClusters/.",
+      "/subscriptions/s/resourceGroups/../providers/Microsoft.ContainerService/managedClusters/c",
+      "/subscriptions/s/resourceGroups/rg/providers/Microsoft.ContainerService/managedClusters/%2e%2e",
+      "/subscriptions/s/resourceGroups/rg/providers/Microsoft.ContainerService/managedClusters/%2E%2E",
+      "/subscriptions/s/resourceGroups/rg/providers/Microsoft.ContainerService/managedClusters/a\\..",
+      "/subscriptions/s/resourceGroups/rg/providers/Microsoft.ContainerService/managedClusters/a b",
+      "/subscriptions/s/resourceGroups/rg/providers/Microsoft.ContainerService/managedClusters/a\tb",
     ]) {
       expect(isAksResourceId(id)).toBe(false);
     }
