@@ -212,4 +212,26 @@ describe("CredentialBroker admin", () => {
     await expect(s.broker.resolve("k1")).rejects.toThrow("arm down");
     await expect(s.broker.resolve("k1")).resolves.toBeDefined();
   });
+
+  const ERR = "Cluster admin credential contains no usable credential";
+  const fetched = (user: Record<string, string>): string =>
+    b64(stringify({ clusters: [{ name: "c", cluster: { server: "https://x:443" } }], users: [{ name: "u", user }] }));
+
+  it.each([
+    ["empty secret", {}],
+    ["cert without key", { "client-certificate-data": b64(CERT_PEM) }],
+    ["unparsable cert", { "client-certificate-data": b64("junk"), "client-key-data": b64(KEY_PEM) }],
+  ])("rejects a fetched %s without caching", async (_name, user) => {
+    const s = setup(admin);
+    s.listAdminCredential.mockResolvedValueOnce(fetched(user));
+    await expect(s.broker.resolve("k1")).rejects.toThrow(ERR);
+    expect(s.store.size).toBe(0);
+  });
+
+  it("refetches when the cached secret is empty", async () => {
+    const s = setup(admin);
+    s.store.set("k1", {});
+    await s.broker.resolve("k1");
+    expect(s.listAdminCredential).toHaveBeenCalledTimes(1);
+  });
 });

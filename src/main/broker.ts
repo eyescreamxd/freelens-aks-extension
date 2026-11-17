@@ -31,6 +31,14 @@ function certExpiry(pem: string): Date | undefined {
   }
 }
 
+/** A usable secret has a token or a cert/key pair, never a lone cert or key, and a parsable cert. */
+function isUsable(secret: AdminSecret): boolean {
+  const { clientCertificateData: cert, clientKeyData: key, token } = secret;
+  if ((cert === undefined) !== (key === undefined)) return false;
+  if (cert !== undefined && certExpiry(cert) === undefined) return false;
+  return cert !== undefined || token !== undefined;
+}
+
 function toStatus(secret: AdminSecret, expiry: Date | undefined): ExecCredentialStatus {
   const status: ExecCredentialStatus = {};
   if (secret.clientCertificateData !== undefined) status.clientCertificateData = secret.clientCertificateData;
@@ -103,7 +111,7 @@ export class CredentialBroker {
     accountId: string,
   ): Promise<ExecCredentialStatus> {
     const cached = await this.deps.secrets.getAdmin(key);
-    if (cached) {
+    if (cached && isUsable(cached)) {
       if (cached.clientCertificateData === undefined) return toStatus(cached, undefined);
       const expiry = certExpiry(cached.clientCertificateData);
       if (expiry !== undefined && expiry.getTime() - this.now().getTime() > ADMIN_EXPIRY_WINDOW_MS) {
@@ -116,6 +124,7 @@ export class CredentialBroker {
       .armFor(accountId)
       .listAdminCredential(cluster.tenantId, cluster.resourceId, server);
     const { secret } = parseAksKubeconfig(kubeconfig);
+    if (!isUsable(secret)) throw new Error("Cluster admin credential contains no usable credential");
     await this.deps.secrets.setAdmin(key, secret);
     const expiry = secret.clientCertificateData === undefined ? undefined : certExpiry(secret.clientCertificateData);
     return toStatus(secret, expiry);
