@@ -136,7 +136,7 @@ export default class AksMain extends Main.LensExtension {
           const status: AksStatus = {
             storage: "unavailable",
             storageSource: source,
-            helper: "failed",
+            helper: "checking",
             endpoint: "stopped",
             accounts: [],
             refreshing: false,
@@ -206,7 +206,7 @@ export default class AksMain extends Main.LensExtension {
           catalog,
           writer,
           store,
-          initial: { storage: "available", storageSource: source, helper: "failed", endpoint: "stopped" },
+          initial: { storage: "available", storageSource: source, helper: "checking", endpoint: "stopped" },
           onClustersRemoved: async (keys) => {
             for (const key of keys) await broker.resetAdmin(key);
           },

@@ -17,7 +17,8 @@ export interface AksStatus {
   storage: "available" | "unavailable";
   /** Where secrets live: the host's Credentials or the extension's safeStorage file. */
   storageSource?: "host" | "safeStorage";
-  helper: "ok" | "failed";
+  /** "checking" until activation has installed and run the helper once. */
+  helper: "ok" | "failed" | "checking";
   /** The local credential endpoint the exec helper talks to. */
   endpoint: "ok" | "failed" | "stopped";
   accounts: DiscoveryAccount[];

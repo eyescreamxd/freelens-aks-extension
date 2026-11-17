@@ -80,6 +80,12 @@ describe("PreferencesView", () => {
     expect(screen.getByText("partial listing")).toBeTruthy();
   });
 
+  it("shows no helper warning while activation is still checking the helper", async () => {
+    renderWith(status({ helper: "checking", accounts: [account("a")] }));
+    expect(await screen.findByText("a@example.com")).toBeTruthy();
+    expect(screen.queryByText(/Credential helper could not start/)).toBeNull();
+  });
+
   it("explains a failed helper, the sign-in in progress, notice and error", async () => {
     renderWith(status({ helper: "failed", signingIn: true, notice: "Endpoint reassigned", error: "Refresh failed" }));
     expect(await screen.findByText(/Credential helper could not start \(ELECTRON_RUN_AS_NODE\)/)).toBeTruthy();
