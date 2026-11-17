@@ -37,7 +37,7 @@ describe("SafeStorageCredentials", () => {
     expect(await c.get("a.key")).toBe("super-secret-value");
     const raw = await fs.readFile(filePath, "utf8");
     expect(raw).not.toContain("super-secret-value");
-    expect(JSON.parse(raw).version).toBe(1);
+    expect(JSON.parse(raw).version).toBe(2);
   });
 
   it.skipIf(process.platform === "win32")("uses 0600 file and 0700 directory", async () => {
@@ -164,6 +164,36 @@ describe("SafeStorageCredentials", () => {
     expect(await c.keys()).toEqual(["k", "k3"]);
   });
 
+  it("binds each ciphertext to its key: a value moved to another key does not decrypt", async () => {
+    const c = make();
+    await c.set("admin.a", "secret-a");
+    await c.set("admin.b", "secret-b");
+    const file = JSON.parse(await fs.readFile(filePath, "utf8"));
+    file.values["admin.b"] = file.values["admin.a"];
+    await fs.writeFile(filePath, JSON.stringify(file));
+    const onRecovered = vi.fn();
+    const reader = new SafeStorageCredentials({
+      safeStorage: fakeSafeStorage(),
+      filePath,
+      platform: "win32",
+      onRecovered,
+    });
+    await expect(reader.get("admin.b")).resolves.toBeUndefined();
+    expect(onRecovered).toHaveBeenCalledTimes(1);
+    expect(await reader.keys()).toEqual([]);
+  });
+
+  it("removes moved-aside copies after the next successful write", async () => {
+    const dirPath = path.dirname(filePath);
+    await fs.mkdir(dirPath, { recursive: true });
+    await fs.writeFile(filePath, "{not json");
+    const c = make();
+    expect(await c.keys()).toEqual([]);
+    expect((await fs.readdir(dirPath)).some((n) => n.startsWith("credentials.json.unreadable-"))).toBe(true);
+    await c.set("k", "v");
+    expect(await fs.readdir(dirPath)).toEqual(["credentials.json"]);
+  });
+
   it("stores a key named __proto__ as a plain key", async () => {
     const c = make();
     await c.set("__proto__", "v");
@@ -219,9 +249,9 @@ describe("SafeStorageCredentials", () => {
     const cases: Record<string, string> = {
       "zero-length": "",
       "bad json": "{not json SECRETTEXT",
-      "wrong version": JSON.stringify({ version: 2, values: {} }),
-      "non-string value": JSON.stringify({ version: 1, values: { k: 5 } }),
-      "missing values": JSON.stringify({ version: 1 }),
+      "wrong version": JSON.stringify({ version: 1, values: {} }),
+      "non-string value": JSON.stringify({ version: 2, values: { k: 5 } }),
+      "missing values": JSON.stringify({ version: 2 }),
     };
     it("purgeQuarantine removes moved-aside files and keeps everything else", async () => {
       const dirPath = path.dirname(filePath);

@@ -18,10 +18,11 @@ export const LINUX_BACKENDS: readonly string[] = ["gnome_libsecret", "kwallet", 
 
 const KEY_PATTERN = /^[A-Za-z0-9._-]{1,128}$/;
 const MAX_VALUE_BYTES = 65536;
-const FILE_VERSION = 1;
+/** 2: each ciphertext is `{k, v}`, bound to the key it is stored under. */
+const FILE_VERSION = 2;
 const UNREADABLE = "Credentials file is unreadable";
 /** The temp file `write` renames into place; one left behind by a killed process holds every encrypted value. */
-const TEMP_PATTERN = /^\.credentials\.[0-9a-f]{16}\.tmp$/;
+export const FALLBACK_TEMP = /^\.credentials\.[0-9a-f]{16}\.tmp$/;
 
 type Values = Record<string, string>;
 
@@ -46,6 +47,8 @@ export class SafeStorageCredentials implements CredentialsLike {
   private queue: Promise<unknown> = Promise.resolve();
   /** Stale temps are swept once per instance, before its first write, inside the queue: never an in-flight one. */
   private tempsSwept = false;
+  /** Moved-aside copies may exist (from this or an earlier run) until a write succeeds and removes them. */
+  private quarantinePending = true;
 
   constructor(private readonly deps: SafeStorageCredentialsDeps) {}
 
@@ -67,14 +70,12 @@ export class SafeStorageCredentials implements CredentialsLike {
       await this.requireAvailable();
       const values = await this.read();
       if (!Object.hasOwn(values, key)) return undefined;
-      const encoded = values[key];
-      try {
-        return this.deps.safeStorage.decryptString(Buffer.from(encoded, "base64"));
-      } catch {
-        // The encryption key changed (a reinstall, a new keychain): nothing in the file can be read any more.
-        await this.moveAside();
-        return undefined;
-      }
+      const value = this.decrypt(key, values[key]);
+      if (value !== undefined) return value;
+      // The encryption key changed (a reinstall, a new keychain), or a ciphertext was moved to another key: nothing
+      // in the file can be trusted any more.
+      await this.moveAside();
+      return undefined;
     });
   }
 
@@ -84,7 +85,7 @@ export class SafeStorageCredentials implements CredentialsLike {
     return this.enqueue(async () => {
       await this.requireAvailable();
       const values = await this.read();
-      values[key] = this.encrypt(value);
+      values[key] = this.encrypt(key, value);
       await this.write(values);
     });
   }
@@ -122,11 +123,23 @@ export class SafeStorageCredentials implements CredentialsLike {
     if (!(await this.isAvailable())) throw new Error("Encrypted credential storage is not available");
   }
 
-  private encrypt(value: string): string {
+  private encrypt(key: string, value: string): string {
     try {
-      return this.deps.safeStorage.encryptString(value).toString("base64");
+      return this.deps.safeStorage.encryptString(JSON.stringify({ k: key, v: value })).toString("base64");
     } catch {
       throw new Error("Could not encrypt a credential");
+    }
+  }
+
+  /** The value, or undefined when it does not decrypt or was encrypted for another key. */
+  private decrypt(key: string, encoded: string): string | undefined {
+    try {
+      const parsed: unknown = JSON.parse(this.deps.safeStorage.decryptString(Buffer.from(encoded, "base64")));
+      if (typeof parsed !== "object" || parsed === null) return undefined;
+      const { k, v } = parsed as { k?: unknown; v?: unknown };
+      return k === key && typeof v === "string" ? v : undefined;
+    } catch {
+      return undefined;
     }
   }
 
@@ -159,6 +172,7 @@ export class SafeStorageCredentials implements CredentialsLike {
       throw new Error(UNREADABLE);
     }
     await fs.chmod(aside, 0o600).catch(() => undefined);
+    this.quarantinePending = true;
     this.deps.onRecovered?.();
   }
 
@@ -170,7 +184,7 @@ export class SafeStorageCredentials implements CredentialsLike {
     if (!this.tempsSwept) {
       this.tempsSwept = true;
       // Best effort: a residue that cannot be removed now must not block the write; a purge tries again.
-      await removeMatching(dir, (name) => TEMP_PATTERN.test(name)).catch(() => undefined);
+      await removeMatching(dir, (name) => FALLBACK_TEMP.test(name)).catch(() => undefined);
     }
     try {
       const handle = await fs.open(temp, "wx", 0o600);
@@ -186,6 +200,17 @@ export class SafeStorageCredentials implements CredentialsLike {
       await fs.rm(temp, { force: true }).catch(() => undefined);
       throw new Error("Could not write the credentials file");
     }
+    if (this.quarantinePending) {
+      // The new file replaces the old one, so the moved-aside copies (every value they had) are only residue now.
+      // Best effort: a copy that cannot be removed is tried again after the next write.
+      const prefix = `${path.basename(filePath)}.unreadable-`;
+      await removeMatching(dir, (name) => name.startsWith(prefix)).then(
+        () => {
+          this.quarantinePending = false;
+        },
+        () => undefined,
+      );
+    }
   }
 }
 
@@ -196,7 +221,7 @@ export class SafeStorageCredentials implements CredentialsLike {
  */
 export async function removeQuarantined(filePath: string): Promise<void> {
   const prefix = `${path.basename(filePath)}.unreadable-`;
-  await removeMatching(path.dirname(filePath), (name) => name.startsWith(prefix) || TEMP_PATTERN.test(name));
+  await removeMatching(path.dirname(filePath), (name) => name.startsWith(prefix) || FALLBACK_TEMP.test(name));
 }
 
 async function removeMatching(dir: string, matches: (name: string) => boolean): Promise<void> {
