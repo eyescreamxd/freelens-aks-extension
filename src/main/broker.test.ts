@@ -60,9 +60,21 @@ const cluster = (over: Partial<AksCluster> = {}): AksCluster => ({
   ...over,
 });
 
+/** setup()'s clock is 2026-11-17T00:00Z: a token-only secret fetched an hour before expires 23 hours after it. */
+const FETCHED_AT = "2026-11-16T23:00:00.000Z";
+const TOKEN_EXPIRY = "2026-11-17T23:00:00.000Z";
+
 const okInfo: ClusterInfo = {
   endpoints: { public: { server: "https://pub.example:443", certificateAuthorityData: "x" } },
 };
+
+const fetched = (user: Record<string, string>): string =>
+  b64(
+    stringify({
+      clusters: [{ name: "c", cluster: { server: "https://x:443", "certificate-authority-data": "Y2E=" } }],
+      users: [{ name: "u", user }],
+    }),
+  );
 
 function setup(
   opts: {
@@ -206,7 +218,7 @@ describe("CredentialBroker admin", () => {
 
   it("refuses a cached admin secret while the account must sign in again, without reading the cache", async () => {
     const s = setup({ ...admin, needsSignIn: true });
-    s.store.set("k1", { token: "cached-adm-tok" });
+    s.store.set("k1", { token: "cached-adm-tok", fetchedAt: FETCHED_AT });
     await expect(s.broker.resolve("k1")).rejects.toThrow("Sign in to Azure again in Freelens (AKS connector)");
     expect(s.needsSignIn).toHaveBeenCalledWith("a", "t1");
     expect(s.getAdminCalls).not.toHaveBeenCalled();
@@ -215,8 +227,11 @@ describe("CredentialBroker admin", () => {
 
   it("serves the cached admin secret when the account is signed in", async () => {
     const s = setup({ ...admin, needsSignIn: false });
-    s.store.set("k1", { token: "cached-adm-tok" });
-    await expect(s.broker.resolve("k1")).resolves.toEqual({ token: "cached-adm-tok" });
+    s.store.set("k1", { token: "cached-adm-tok", fetchedAt: FETCHED_AT });
+    await expect(s.broker.resolve("k1")).resolves.toEqual({
+      token: "cached-adm-tok",
+      expirationTimestamp: TOKEN_EXPIRY,
+    });
   });
 
   it("uses the cache without calling ARM", async () => {
@@ -249,6 +264,7 @@ describe("CredentialBroker admin", () => {
       clientCertificateData: CERT_PEM,
       clientKeyData: KEY_PEM,
       token: "adm-tok",
+      fetchedAt: new Date(VALID_TO.getTime() - 59 * 60_000).toISOString(),
     });
   });
 
@@ -266,11 +282,26 @@ describe("CredentialBroker admin", () => {
     expect(s.listAdminCredential).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps a token-only cache and omits expiry", async () => {
+  it("keeps a token-only cache younger than 24 hours and gives it the 24-hour expiry", async () => {
     const s = setup(admin);
-    s.store.set("k1", { token: "t" });
-    expect(await s.broker.resolve("k1")).toEqual({ token: "t" });
+    s.store.set("k1", { token: "t", fetchedAt: FETCHED_AT });
+    expect(await s.broker.resolve("k1")).toEqual({ token: "t", expirationTimestamp: TOKEN_EXPIRY });
     expect(s.listAdminCredential).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["without a fetch time", { token: "t" }],
+    ["fetched 23 hours ago (within the expiry window)", { token: "t", fetchedAt: "2026-11-16T01:00:00.000Z" }],
+    ["fetched 25 hours ago", { token: "t", fetchedAt: "2026-11-15T23:00:00.000Z" }],
+    ["with an unparsable fetch time", { token: "t", fetchedAt: "yesterday" }],
+    ["fetched in the future", { token: "t", fetchedAt: "2026-11-18T00:00:00.000Z" }],
+  ])("refetches a token-only cache %s", async (_name, cached) => {
+    const s = setup(admin);
+    s.listAdminCredential.mockResolvedValueOnce(fetched({ token: "fresh" }));
+    s.store.set("k1", cached);
+    expect(await s.broker.resolve("k1")).toEqual({ token: "fresh", expirationTimestamp: "2026-11-18T00:00:00.000Z" });
+    expect(s.listAdminCredential).toHaveBeenCalledTimes(1);
+    expect(s.store.get("k1")).toEqual({ token: "fresh", fetchedAt: "2026-11-17T00:00:00.000Z" });
   });
 
   it("calls ARM again after resetAdmin", async () => {
@@ -296,8 +327,6 @@ describe("CredentialBroker admin", () => {
   });
 
   const ERR = "Cluster admin credential contains no usable credential";
-  const fetched = (user: Record<string, string>): string =>
-    b64(stringify({ clusters: [{ name: "c", cluster: { server: "https://x:443" } }], users: [{ name: "u", user }] }));
 
   it.each([
     ["empty secret", {}],
@@ -373,7 +402,7 @@ describe("CredentialBroker admin", () => {
       release = resolve;
     });
     const s = setup({ ...admin, beforeGet: () => gate });
-    s.store.set("k1", { token: "cached-adm-tok" });
+    s.store.set("k1", { token: "cached-adm-tok", fetchedAt: FETCHED_AT });
     const pending = s.broker.resolve("k1");
     await s.broker.resetAdmin("k1");
     release();
@@ -384,7 +413,7 @@ describe("CredentialBroker admin", () => {
 
   it("neither caches nor answers while withAdminWritesBlocked runs, nor for a fetch begun inside it", async () => {
     const s = setup(admin);
-    s.store.set("k1", { token: "cached-adm-tok" });
+    s.store.set("k1", { token: "cached-adm-tok", fetchedAt: FETCHED_AT });
     const release = gatedFetch(s);
     const before = s.broker.resolve("k1");
     let during: Promise<unknown> | undefined;

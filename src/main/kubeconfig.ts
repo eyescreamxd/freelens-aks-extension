@@ -15,6 +15,8 @@ export interface AdminSecret {
   clientCertificateData?: string;
   clientKeyData?: string;
   token?: string;
+  /** ISO time the broker fetched it; set only on the cached copy, never sent to the helper. */
+  fetchedAt?: string;
 }
 
 export interface ExecTarget {

@@ -10,6 +10,8 @@ import type { SecretStore } from "./secret-store";
 
 /** Cached admin credentials expiring within this window count as missing. */
 const ADMIN_EXPIRY_WINDOW_MS = 60 * 60_000;
+/** A token-only admin secret carries no expiry of its own; it is treated as expiring this long after its fetch. */
+const TOKEN_ONLY_LIFETIME_MS = 24 * 60 * 60_000;
 
 export interface CredentialBrokerDeps {
   auth: Pick<AuthService, "getToken">;
@@ -39,6 +41,13 @@ function isUsable(secret: AdminSecret): boolean {
   if ((cert === undefined) !== (key === undefined)) return false;
   if (cert !== undefined && certExpiry(cert) === undefined) return false;
   return cert !== undefined || token !== undefined;
+}
+
+/** When a token-only secret counts as expired, or undefined when its fetch time is missing, unparsable or ahead. */
+function tokenExpiry(secret: AdminSecret, now: Date): Date | undefined {
+  const fetched = typeof secret.fetchedAt === "string" ? Date.parse(secret.fetchedAt) : Number.NaN;
+  if (Number.isNaN(fetched) || fetched > now.getTime()) return undefined;
+  return new Date(fetched + TOKEN_ONLY_LIFETIME_MS);
 }
 
 function toStatus(secret: AdminSecret, expiry: Date | undefined): ExecCredentialStatus {
@@ -167,8 +176,10 @@ export class CredentialBroker {
     // A reset queued its delete behind this read: the secret it read is the one being removed.
     if (this.isStale(key, generation)) throw new Error(RESET_DURING_FETCH);
     if (cached && isUsable(cached)) {
-      if (cached.clientCertificateData === undefined) return toStatus(cached, undefined);
-      const expiry = certExpiry(cached.clientCertificateData);
+      const expiry =
+        cached.clientCertificateData === undefined
+          ? tokenExpiry(cached, this.now())
+          : certExpiry(cached.clientCertificateData);
       if (expiry !== undefined && expiry.getTime() - this.now().getTime() > ADMIN_EXPIRY_WINDOW_MS) {
         return toStatus(cached, expiry);
       }
@@ -183,8 +194,12 @@ export class CredentialBroker {
     // Checked and queued in one synchronous step: a reset or sign-out after this point is queued behind the write in
     // SecretStore and removes it; one before it means this secret must be neither stored nor handed out.
     if (this.isStale(key, generation)) throw new Error(RESET_DURING_FETCH);
-    await this.deps.secrets.setAdmin(key, secret);
-    const expiry = secret.clientCertificateData === undefined ? undefined : certExpiry(secret.clientCertificateData);
-    return toStatus(secret, expiry);
+    const stored: AdminSecret = { ...secret, fetchedAt: this.now().toISOString() };
+    await this.deps.secrets.setAdmin(key, stored);
+    const expiry =
+      stored.clientCertificateData === undefined
+        ? tokenExpiry(stored, this.now())
+        : certExpiry(stored.clientCertificateData);
+    return toStatus(stored, expiry);
   }
 }
