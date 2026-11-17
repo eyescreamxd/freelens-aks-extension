@@ -333,6 +333,29 @@ describe("AksController vanished clusters", () => {
     expect(removedClusters).toEqual([["k1"]]);
   });
 
+  it("forgets the admin cache of a cluster an account no longer sees, though others still do", async () => {
+    const both = { ...cluster("k1"), accountIds: ["a", "b"] };
+    const { controller, removedClusters } = setup([
+      { clusters: [both, cluster("k2")], accounts: [account("a"), account("b")] },
+      { clusters: [{ ...both, accountIds: ["b"] }, cluster("k2")], accounts: [account("a"), account("b")] },
+    ]);
+    await controller.refresh();
+    await controller.refresh();
+    expect(removedClusters).toEqual([["k1"]]);
+  });
+
+  it("keeps the admin cache when accounts are only reordered or added", async () => {
+    const { controller, onClustersRemoved } = setup([
+      { clusters: [{ ...cluster("k1"), accountIds: ["a", "b"] }], accounts: [account("a"), account("b")] },
+      { clusters: [{ ...cluster("k1"), accountIds: ["b", "a"] }], accounts: [account("a"), account("b")] },
+      { clusters: [{ ...cluster("k1"), accountIds: ["b", "a", "c"] }], accounts: [account("a"), account("b")] },
+    ]);
+    await controller.refresh();
+    await controller.refresh();
+    await controller.refresh();
+    expect(onClustersRemoved).not.toHaveBeenCalled();
+  });
+
   it("does not forget anything when no cluster vanished", async () => {
     const { controller, onClustersRemoved } = setup([
       { clusters: [cluster("k1")], accounts: [account("a")] },

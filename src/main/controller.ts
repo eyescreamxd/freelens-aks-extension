@@ -52,6 +52,11 @@ export function mergeIncomplete(
   return next;
 }
 
+/** True when an account that saw the cluster before no longer does. */
+function lostAccount(before: AksCluster, now: AksCluster): boolean {
+  return before.accountIds.some((id) => !now.accountIds.includes(id));
+}
+
 export interface ControllerDeps {
   discovery: Pick<DiscoveryService, "refresh">;
   catalog: Pick<AksCatalog, "apply">;
@@ -63,7 +68,10 @@ export interface ControllerDeps {
     readonly lastRefresh?: string;
   };
   initial: Pick<AksStatus, "storage" | "storageSource" | "helper" | "endpoint">;
-  /** Called with the keys of clusters a refresh no longer lists, to drop their admin cache. */
+  /**
+   * Called with the keys of clusters whose admin cache must go: those a refresh no longer lists, and those an account
+   * that saw them no longer sees (the cached secret may have come from it).
+   */
   onClustersRemoved?: (keys: string[]) => Promise<void>;
   now?: () => Date;
 }
@@ -261,7 +269,9 @@ export class AksController {
       }
       const lastRefresh = (this.deps.now?.() ?? new Date()).toISOString();
       const next = mergeIncomplete(this.deps.store.clusters, result.clusters, result.incomplete ?? []);
-      const vanished = Object.keys(this.deps.store.clusters).filter((key) => !Object.hasOwn(next, key));
+      const vanished = Object.entries(this.deps.store.clusters)
+        .filter(([key, before]) => !Object.hasOwn(next, key) || lostAccount(before, next[key]))
+        .map(([key]) => key);
       this.deps.store.setClusters(next);
       this.deps.store.setLastRefresh(lastRefresh);
       // Labels read usernames, so accounts go first.
@@ -269,8 +279,8 @@ export class AksController {
       try {
         await this.applyAll();
       } finally {
-        // A deleted cluster, or one the accounts lost access to, keeps no admin certificate behind, even when the
-        // apply failed: the store no longer lists it, so the next run would not see it vanish.
+        // A deleted cluster, one the accounts lost access to, or one an account no longer sees keeps no admin secret
+        // behind, even when the apply failed: the next run compares against the stored list and would not see it.
         if (vanished.length > 0) await this.deps.onClustersRemoved?.(vanished);
       }
       this.update({ refreshing: false, error: undefined });

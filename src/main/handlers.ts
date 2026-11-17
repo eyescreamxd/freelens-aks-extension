@@ -95,17 +95,20 @@ export function createHandlers(deps: HandlerDeps): AksHandlers {
     return store.clusters[key];
   };
 
-  /** Removes the account from every cluster and drops the clusters no account sees any more; returns their keys. */
+  /**
+   * Removes the account from every cluster and drops the clusters no account sees any more. Returns the keys of every
+   * cluster the account saw: its admin secret may have come from that account, so it goes even when others remain.
+   */
   const pruneAccount = (accountId: string): string[] => {
     const kept: Record<string, AksCluster> = {};
-    const revoked: string[] = [];
+    const affected: string[] = [];
     for (const [key, c] of Object.entries(store.clusters)) {
       const accountIds = c.accountIds.filter((id) => id !== accountId);
-      if (accountIds.length === 0) revoked.push(key);
-      else kept[key] = accountIds.length === c.accountIds.length ? c : { ...c, accountIds };
+      if (accountIds.length !== c.accountIds.length) affected.push(key);
+      if (accountIds.length > 0) kept[key] = accountIds.length === c.accountIds.length ? c : { ...c, accountIds };
     }
     store.setClusters(kept);
-    return revoked;
+    return affected;
   };
 
   /** One interactive sign-in at a time, bounded by a timeout; then a refresh that sees the result. */
@@ -166,8 +169,7 @@ export function createHandlers(deps: HandlerDeps): AksHandlers {
             }
             controller.dropAccount(accountId);
             // Local first, so a failing refresh below cannot leave the account's clusters or admin cache usable.
-            const revoked = pruneAccount(accountId);
-            for (const key of revoked) await deps.secrets.deleteAdmin(key);
+            for (const key of pruneAccount(accountId)) await deps.secrets.deleteAdmin(key);
             try {
               await controller.applyAll();
             } catch (error) {

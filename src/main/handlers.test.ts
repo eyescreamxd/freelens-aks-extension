@@ -193,6 +193,7 @@ describe("createHandlers", () => {
       "blockAdmin",
       "signOut",
       "dropAccount:a",
+      "deleteAdmin:k1",
       "deleteAdmin:k2",
       "applyAll",
       "unblockAdmin",
@@ -211,7 +212,8 @@ describe("createHandlers", () => {
     expect(Object.keys(store.clusters)).toEqual(["k1"]);
     expect(store.clusters.k1.accountIds).toEqual(["b"]);
     expect(deps.secrets.deleteAdmin).toHaveBeenCalledWith("k2");
-    expect(deps.secrets.deleteAdmin).not.toHaveBeenCalledWith("k1");
+    // Its admin secret may have come from the signed-out account: the remaining account fetches its own.
+    expect(deps.secrets.deleteAdmin).toHaveBeenCalledWith("k1");
     // The catalog drops the vanished cluster through applyAll of the pruned store.
     expect(deps.controller.applyAll).toHaveBeenCalledTimes(1);
     expect(deps.forgetAccount).toHaveBeenCalledWith("a");
