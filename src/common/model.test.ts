@@ -1,0 +1,81 @@
+import { describe, expect, it } from "vitest";
+import { type AksCluster, authLabel, availableModes, selectAccount, selectAuthMode, selectServerKind } from "./model";
+
+function cluster(partial: Partial<AksCluster> = {}): AksCluster {
+  return {
+    key: "k",
+    resourceId: "/subscriptions/s/resourceGroups/rg/providers/Microsoft.ContainerService/managedClusters/c",
+    name: "c",
+    tenantId: "t",
+    tenantName: "tenant",
+    subscriptionId: "s",
+    subscriptionName: "sub",
+    resourceGroup: "rg",
+    location: "westeurope",
+    kubernetesVersion: "1.30.0",
+    powerState: "Running",
+    aadManaged: false,
+    aadLegacy: false,
+    azureRbac: false,
+    localAccountsDisabled: false,
+    privateCluster: false,
+    fqdn: "x.hcp.example",
+    accountIds: ["a"],
+    ...partial,
+  };
+}
+
+describe("auth mode", () => {
+  it("offers entra then admin for managed AAD with local accounts", () => {
+    const c = cluster({ aadManaged: true });
+    expect(availableModes(c)).toEqual(["entra", "admin"]);
+    expect(selectAuthMode(c)).toBe("entra");
+    expect(selectAuthMode(c, { mode: "admin" })).toBe("admin");
+  });
+
+  it("labels azure rbac", () => {
+    expect(authLabel(cluster({ aadManaged: true, azureRbac: true }))).toBe("entra-azure-rbac");
+    expect(authLabel(cluster({ aadManaged: true }))).toBe("entra");
+    expect(authLabel(cluster({ aadManaged: true, azureRbac: true }), { mode: "admin" })).toBe("admin");
+  });
+
+  it("legacy AAD only allows admin and ignores entra override", () => {
+    const c = cluster({ aadLegacy: true });
+    expect(availableModes(c)).toEqual(["admin"]);
+    expect(selectAuthMode(c, { mode: "entra" })).toBe("admin");
+  });
+
+  it("is unavailable without any usable mode", () => {
+    const legacy = cluster({ aadLegacy: true, localAccountsDisabled: true });
+    expect(availableModes(legacy)).toEqual([]);
+    expect(selectAuthMode(legacy)).toBeUndefined();
+    expect(authLabel(legacy)).toBe("unavailable");
+    expect(selectAuthMode(cluster({ localAccountsDisabled: true }))).toBeUndefined();
+  });
+
+  it("managed AAD with local accounts disabled is entra only", () => {
+    expect(availableModes(cluster({ aadManaged: true, localAccountsDisabled: true }))).toEqual(["entra"]);
+  });
+});
+
+describe("selectAccount", () => {
+  it("picks first, honours valid override, ignores invalid", () => {
+    const c = cluster({ accountIds: ["a", "b"] });
+    expect(selectAccount(c)).toBe("a");
+    expect(selectAccount(c, { accountId: "b" })).toBe("b");
+    expect(selectAccount(c, { accountId: "x" })).toBe("a");
+    expect(selectAccount(cluster({ accountIds: [] }))).toBeUndefined();
+  });
+});
+
+describe("selectServerKind", () => {
+  it("prefers public, falls back to private", () => {
+    expect(selectServerKind(cluster())).toBe("public");
+    expect(selectServerKind(cluster({ fqdn: undefined, privateFqdn: "p.privatelink.example" }))).toBe("private");
+    expect(selectServerKind(cluster({ privateFqdn: "p.example" }), { server: "private" })).toBe("private");
+    expect(selectServerKind(cluster({ fqdn: undefined, privateFqdn: "p.example" }), { server: "public" })).toBe(
+      "private",
+    );
+    expect(selectServerKind(cluster({ fqdn: undefined }))).toBeUndefined();
+  });
+});
