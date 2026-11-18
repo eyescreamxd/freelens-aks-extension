@@ -255,3 +255,13 @@ export async function checkReinstall(deps: ReinstallCheckDeps): Promise<Reinstal
   }
   return outcome;
 }
+
+/** The log line for a wipe of data an unseen uninstall left: by its outcome, none when a new activation stopped it. */
+export function reinstallMessage(outcome: WipeOutcome): { level: "info" | "warn"; message: string } | undefined {
+  if (outcome === "done")
+    return { level: "info", message: "[AKS-CONNECTOR]: data left by an earlier uninstall was removed" };
+  if (outcome === "failed") {
+    return { level: "warn", message: "[AKS-CONNECTOR]: data left by an earlier uninstall could not all be removed" };
+  }
+  return undefined;
+}

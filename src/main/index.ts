@@ -32,6 +32,7 @@ import {
   managedInstallDirectory,
   nextActivationEpoch,
   readInstallIdentity,
+  reinstallMessage,
   UNINSTALL_CHECK_MS,
   UNINSTALL_IDLE_CHECK_MS,
   UNINSTALL_WINDOW_MS,
@@ -141,15 +142,23 @@ export default class AksMain extends Main.LensExtension {
         this.folder = folder;
         // Before the store and the accounts load: data an uninstall left (unseen by a running instance) goes first.
         const log = (message: string): void => Common.logger.warn(message);
-        const reinstall = await checkReinstall({
+        await checkReinstall({
           markerFile: path.join(folder, INSTALL_MARKER),
           managedDir: this.managedDir(),
           identity: readInstallIdentity,
-          wipe: () =>
-            wipeExtensionData({ folder, secrets: undefined, storeFile: this.storeFile(), current: alive, log }),
+          wipe: async () => {
+            const outcome = await wipeExtensionData({
+              folder,
+              secrets: undefined,
+              storeFile: this.storeFile(),
+              current: alive,
+              log,
+            });
+            const line = reinstallMessage(outcome);
+            if (line) Common.logger[line.level](line.message);
+          },
           log,
         });
-        if (reinstall === "wiped") Common.logger.info(`${LOG}: data left by an earlier uninstall was removed`);
         const store = AksStore.getInstanceOrCreate<AksStore>();
         store.loadExtension(this);
         let controllerRef: AksController | undefined;

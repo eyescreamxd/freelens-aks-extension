@@ -12,6 +12,7 @@ import {
   nextActivationEpoch,
   type ReinstallCheckDeps,
   readInstallIdentity,
+  reinstallMessage,
   type UninstallWatchDeps,
   type WipeDeps,
   wasReinstalled,
@@ -418,5 +419,19 @@ describe("checkReinstall", () => {
     const d = deps(identity("1"), { markerFile: path.join(folder, "missing", "install.json") });
     await expect(checkReinstall(d)).resolves.toBe("recorded");
     expect(vi.mocked(d.log).mock.calls).toEqual([["[AKS-CONNECTOR]: could not record the install marker"]]);
+  });
+});
+
+describe("reinstallMessage", () => {
+  it("reports a removal only when every step succeeded, warns on a failure and says nothing when superseded", () => {
+    expect(reinstallMessage("done")).toEqual({
+      level: "info",
+      message: "[AKS-CONNECTOR]: data left by an earlier uninstall was removed",
+    });
+    expect(reinstallMessage("failed")).toEqual({
+      level: "warn",
+      message: "[AKS-CONNECTOR]: data left by an earlier uninstall could not all be removed",
+    });
+    expect(reinstallMessage("superseded")).toBeUndefined();
   });
 });
