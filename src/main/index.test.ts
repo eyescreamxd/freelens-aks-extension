@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AksStore } from "../common/store";
 import { nextActivationEpoch } from "./uninstall";
 
 import type { CredentialsLike } from "./secret-store";
@@ -97,6 +98,8 @@ async function populate(): Promise<void> {
 }
 
 const newExtension = () => new AksMain({ folder } as never);
+/** Settles the pending `isAvailable` of the newest credentials. */
+const settleAvailable = (available: boolean): void => creds.settle?.(available);
 const settled = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 describe("AksMain uninstall cleanup", () => {
@@ -110,7 +113,7 @@ describe("AksMain uninstall cleanup", () => {
     const deactivation = ext.onDeactivate();
     // Another activation (a reinstall) starts while this one is still settling.
     nextActivationEpoch();
-    creds.settle?.(false);
+    settleAvailable(false);
     await deactivation;
     await activation;
     await settled(60);
@@ -126,12 +129,81 @@ describe("AksMain uninstall cleanup", () => {
     await vi.waitFor(() => expect(creds.settle).toBeTypeOf("function"));
 
     const deactivation = ext.onDeactivate();
-    creds.settle?.(true);
+    settleAvailable(true);
     await deactivation;
     await activation;
 
     // No nonce stored, no helper installed.
     expect(creds.sets).toBe(0);
     expect(existsSync(path.join(folder, "bin"))).toBe(false);
+  });
+
+  /** Activates with the credential store unavailable: the lightest activation that still reads the folder. */
+  async function activate(ext: InstanceType<typeof AksMain>): Promise<void> {
+    creds.settle = undefined;
+    const activation = ext.onActivate();
+    await vi.waitFor(() => expect(creds.settle).toBeTypeOf("function"));
+    settleAvailable(false);
+    await activation;
+  }
+
+  const everything = (): string[] => [
+    path.join(folder, "credentials.json"),
+    path.join(folder, "kubeconfigs"),
+    path.join(folder, "bin"),
+    path.join(folder, "install.json"),
+    storeFile(),
+  ];
+
+  it("keeps the data while the install stays, and wipes it once the install is gone", async () => {
+    const ext = newExtension();
+    await activate(ext);
+    await populate();
+    await ext.onDeactivate();
+    // Past the window, into the slow checks: a disable keeps everything.
+    await settled(60);
+    for (const file of everything()) expect(existsSync(file), file).toBe(true);
+
+    await rm(managedDir, { recursive: true, force: true });
+    await vi.waitFor(() => {
+      for (const file of everything()) expect(existsSync(file), file).toBe(false);
+    });
+  });
+
+  it("wipes the data of an unseen uninstall before the new install loads its store", async () => {
+    await activate(newExtension());
+    expect(existsSync(path.join(folder, "install.json"))).toBe(true);
+    // Uninstalled while disabled (no instance ran), then installed again.
+    await rm(managedDir, { recursive: true, force: true });
+    await settled(5);
+    await mkdir(where.bundle, { recursive: true });
+    await populate();
+    const seen: boolean[] = [];
+    const load = vi.spyOn(AksStore.prototype, "loadExtension").mockImplementation(() => {
+      seen.push(existsSync(path.join(folder, "kubeconfigs")), existsSync(storeFile()));
+    });
+    try {
+      await activate(newExtension());
+    } finally {
+      load.mockRestore();
+    }
+    expect(seen).toEqual([false, false]);
+    expect(existsSync(path.join(folder, "credentials.json"))).toBe(false);
+    expect(existsSync(path.join(folder, "install.json"))).toBe(true);
+  });
+
+  it("neither checks nor keeps a marker for an install from a folder", async () => {
+    where.bundle = path.join(userData, "src", "aks-1a2b3c4d", "dist");
+    await mkdir(where.bundle, { recursive: true });
+    await writeFile(path.join(folder, "install.json"), "{}");
+    const ext = newExtension();
+    await activate(ext);
+    expect(existsSync(path.join(folder, "install.json"))).toBe(false);
+    await populate();
+    await ext.onDeactivate();
+    await rm(path.join(userData, "src"), { recursive: true, force: true });
+    await settled(60);
+    expect(existsSync(path.join(folder, "kubeconfigs"))).toBe(true);
+    expect(existsSync(storeFile())).toBe(true);
   });
 });
