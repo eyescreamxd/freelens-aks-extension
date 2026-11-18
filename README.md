@@ -28,10 +28,19 @@ lists it as unverified.
 
 Uninstalling the extension removes what it created: the Azure accounts and every secret, the
 kubeconfigs of its clusters, the exec helper and the settings in its store. Freelens gives
-extensions no uninstall hook, so the extension notices that its installed copy was deleted
-within a few seconds of being deactivated, and clears the data then. Disabling the extension
-keeps all of it. An install from a folder, like the one above, is not deleted by Freelens on
-uninstall, so it keeps the data too: sign out of every account to remove it.
+extensions no uninstall hook, so the extension clears the data itself. When it is uninstalled
+while it runs, or after it was disabled in the same Freelens session, it notices within a few
+seconds that its installed copy was deleted and clears the data then. When it was disabled at the
+start of the session, or Freelens quit before the data was cleared, the data stays on disk until
+the extension is installed again, and is cleared at the first start of the new install, before it
+loads any account. To remove the data right away, enable the extension before uninstalling it.
+Disabling and upgrading the extension keep the data. If Freelens reports that uninstalling failed
+(on Windows, a file in use can keep the installed copy from being deleted), quit Freelens and
+delete the `freelens-aks-extension` folder in the `extensions` folder of the Freelens data
+folder; the data is cleared when the extension is installed again. A Freelens data folder
+restored from a backup can count as a new install: sign in again after it. An install from a
+folder, like the one above, is not deleted by Freelens on uninstall, so it keeps the data too:
+sign out of every account to remove it.
 
 ## Settings
 
