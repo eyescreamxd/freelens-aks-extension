@@ -66,10 +66,10 @@ const CLAIM_STEP_MS = 250;
 
 const STOPPING = "The AKS connector is stopping";
 
-/** The store setters: a late step of an instance that was taken over must not reach them. */
 /** The secret store's writers, sealed like the store's. */
 const SECRET_WRITERS = ["writeMsalCache", "setAdmin", "deleteAdmin", "rotateNonce", "clearAll"] as const;
 
+/** The store setters: a late step of an instance that was taken over must not reach them. */
 const STORE_WRITERS = [
   "setClientId",
   "setClusters",
@@ -130,9 +130,9 @@ export default class AksMain extends Main.LensExtension {
   private wiping: Promise<void> | undefined;
   /** Set when activation found this build replaced on disk: the instance then runs nothing. */
   private superseded = false;
-  /** What the next instance sees of this one; see `handover.ts`. */
   /** Closes the current activation's writes to the store and the secrets; see `stopServing`. */
   private seal: (() => void) | undefined;
+  /** What the next instance sees of this one; see `handover.ts`. */
   private readonly occupant: Occupant & { deactivation: Promise<void> | undefined } = {
     stop: () => this.stopServing(),
     seal: () => this.seal?.(),
