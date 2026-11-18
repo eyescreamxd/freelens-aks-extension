@@ -20,23 +20,39 @@ const TENANT = "72f988bf-86f1-41af-91ab-2d7cd011db47";
 const OID = "00000000-1111-2222-3333-444444444444";
 const USERNAME = "user@contoso.example";
 const HOME_ACCOUNT_ID = `${OID}.${TENANT}`;
+/** A tenant the first user is a guest in. */
+const GUEST_TENANT = "9b6e1f5c-0d2a-4e8b-a1c3-5f7d9e0b2c4a";
+
+interface User {
+  oid: string;
+  username: string;
+  /** The home tenant. */
+  tenant: string;
+}
+
+const USER: User = { oid: OID, username: USERNAME, tenant: TENANT };
+const OTHER_USER: User = {
+  oid: "55555555-6666-7777-8888-999999999999",
+  username: "admin@fabrikam.example",
+  tenant: "0a1b2c3d-4e5f-4061-8273-94a5b6c7d8e9",
+};
 
 const b64url = (value: string): string => Buffer.from(value, "utf8").toString("base64url");
 
-function idToken(nonce: string | undefined, nowSec: number): string {
+function idToken(nonce: string | undefined, nowSec: number, user: User = USER, tenant = user.tenant): string {
   const header = { typ: "JWT", alg: "RS256", kid: "test-key" };
   const claims = {
     aud: AZURE_CLI_CLIENT_ID,
-    iss: `https://login.microsoftonline.com/${TENANT}/v2.0`,
+    iss: `https://login.microsoftonline.com/${tenant}/v2.0`,
     iat: nowSec - 10,
     nbf: nowSec - 10,
     exp: nowSec + 3600,
     name: "Test User",
-    oid: OID,
-    preferred_username: USERNAME,
+    oid: user.oid,
+    preferred_username: user.username,
     rh: "0.AAAA",
     sub: "subject-value",
-    tid: TENANT,
+    tid: tenant,
     uti: "uti-value",
     ver: "2.0",
     ...(nonce === undefined ? {} : { nonce }),
@@ -96,30 +112,43 @@ interface FakeEntra {
   /** The `nonce` of the last authorize URL, echoed in the id_token. */
   nonce?: string;
   tokenRequests: URLSearchParams[];
+  /** Who signs in in the browser; a refresh is answered for the user its token was issued to. */
+  user: User;
 }
+
+/** A refresh token names its user, so a refresh is answered for that user, as Entra does. */
+const refreshUsers = new Map<string, User>();
 
 function fakeEntra(): FakeEntra {
   const entra: FakeEntra = {
     tokenRequests: [],
+    user: USER,
     fetch: async (input, init) => {
       const url = new URL(String(input));
       if (url.hostname !== "login.microsoftonline.com") throw new Error(`unexpected host ${url.hostname}`);
       if (url.pathname === "/common/discovery/instance") return json(instanceDiscovery);
       const wellKnown = /^\/([^/]+)\/v2\.0\/\.well-known\/openid-configuration$/.exec(url.pathname);
       if (wellKnown) return json(openIdConfiguration(wellKnown[1]));
-      if (/^\/[^/]+\/oauth2\/v2\.0\/token$/.test(url.pathname) && init?.method === "POST") {
+      const token = /^\/([^/]+)\/oauth2\/v2\.0\/token$/.exec(url.pathname);
+      if (token && init?.method === "POST") {
         const form = new URLSearchParams(String(init.body));
         entra.tokenRequests.push(form);
+        const refreshed = form.get("refresh_token");
+        const user = (refreshed && refreshUsers.get(refreshed)) || entra.user;
+        // The tokens of a tenant name it in `tid`, which MSAL caches the tenant profile under.
+        const tenant = token[1] === "organizations" || token[1] === "common" ? user.tenant : token[1];
         const nowSec = Math.floor(Date.now() / 1000);
+        const refresh = `refresh-${randomUUID()}`;
+        refreshUsers.set(refresh, user);
         return json({
           token_type: "Bearer",
           scope: "https://management.azure.com/user_impersonation https://management.azure.com/.default",
           expires_in: 4799,
           ext_expires_in: 4799,
           access_token: `access-${entra.tokenRequests.length}`,
-          refresh_token: `refresh-${entra.tokenRequests.length}`,
-          id_token: idToken(entra.nonce, nowSec),
-          client_info: b64url(JSON.stringify({ uid: OID, utid: TENANT })),
+          refresh_token: refresh,
+          id_token: idToken(entra.nonce, nowSec, user, tenant),
+          client_info: b64url(JSON.stringify({ uid: user.oid, utid: user.tenant })),
         });
       }
       throw new Error(`unexpected request ${init?.method ?? "GET"} ${url.pathname}`);
@@ -138,7 +167,7 @@ function browser(entra: FakeEntra): (url: string) => Promise<void> {
     const form = new URLSearchParams({
       code: "auth-code",
       state: params.get("state") ?? "",
-      client_info: b64url(JSON.stringify({ uid: OID, utid: TENANT })),
+      client_info: b64url(JSON.stringify({ uid: entra.user.oid, utid: entra.user.tenant })),
     }).toString();
     // Not awaited: MSAL waits for this request only after openBrowser returned.
     setTimeout(() => {
@@ -237,4 +266,99 @@ describe("AuthService over the real MSAL", () => {
     },
     20_000,
   );
+
+  describe("sign-out", () => {
+    function setup() {
+      const entra = fakeEntra();
+      const order = { ids: [] as string[] };
+      const creds = memoryCredentials();
+      /** A new service over the same stores: what a restart of Freelens starts with. */
+      const start = (): AuthService =>
+        new AuthService({
+          clientId: AZURE_CLI_CLIENT_ID,
+          secrets: new SecretStore(creds),
+          openBrowser: browser(entra),
+          getOrder: () => order.ids,
+          setOrder: (ids) => {
+            order.ids = ids;
+          },
+          networkClient: createMsalNetworkClient(entra.fetch),
+        });
+      const auth = start();
+      /** What the stored cache still holds of a user: account entities and tokens, by the user's object ID. */
+      const stored = async (user: User): Promise<string[]> => {
+        const raw = await new SecretStore(creds).readMsalCache();
+        if (raw === undefined) return [];
+        const cache = JSON.parse(raw) as Record<string, Record<string, unknown>>;
+        return Object.entries(cache).flatMap(([kind, entries]) =>
+          Object.keys(entries ?? {})
+            .filter((key) => key.includes(user.oid))
+            .map((key) => `${kind}:${key}`),
+        );
+      };
+      return { entra, auth, creds, stored, start };
+    }
+
+    it("removes every tenant profile and token of the account", async () => {
+      const { auth, creds, stored } = setup();
+      const added = await auth.addAccount();
+      // Discovery reads a second tenant, which caches a second tenant profile of the same account.
+      await auth.getToken(ARM_SCOPE, added.accountId, GUEST_TENANT);
+      expect((await stored(USER)).length).toBeGreaterThan(0);
+
+      await expect(auth.signOut(added.accountId)).resolves.toEqual({ last: true });
+
+      expect(await auth.accounts()).toEqual([]);
+      await expect(auth.getToken(ARM_SCOPE, added.accountId, GUEST_TENANT)).rejects.toThrow("Sign in to Azure again");
+      // No tenant profile is left for a tenant sign-in to start from.
+      await expect(auth.signInTenant(added.accountId, GUEST_TENANT)).rejects.toThrow("Sign in to Azure again");
+      expect(await stored(USER)).toEqual([]);
+      expect(await creds.keys()).toEqual([]);
+    }, 20_000);
+
+    it("gets a token for another tenant right after the sign-in, before any restart", async () => {
+      const { auth } = setup();
+      const added = await auth.addAccount();
+      await expect(auth.getToken(ARM_SCOPE, added.accountId, GUEST_TENANT)).resolves.toMatchObject({
+        token: expect.stringMatching(/^access-/),
+      });
+    }, 20_000);
+
+    it("does not bring a signed-out account back on the next token request, after a restart", async () => {
+      const { entra, auth: first, stored, start } = setup();
+      const a = await first.addAccount();
+      entra.user = OTHER_USER;
+      const b = await first.addAccount();
+
+      const auth = start();
+      expect(await auth.accounts()).toEqual([a, b]);
+      await auth.signOut(a.accountId);
+      // A refresh asks for tokens of the account that is left.
+      await auth.getToken(ARM_SCOPE, b.accountId, GUEST_TENANT);
+
+      expect(await auth.accounts()).toEqual([b]);
+      expect(await stored(USER)).toEqual([]);
+      expect(await start().accounts()).toEqual([b]);
+    }, 20_000);
+
+    it("leaves the other account as it was", async () => {
+      const { entra, auth, stored } = setup();
+      const first = await auth.addAccount();
+      await auth.getToken(ARM_SCOPE, first.accountId, GUEST_TENANT);
+      entra.user = OTHER_USER;
+      const second = await auth.addAccount();
+      await auth.getToken(ARM_SCOPE, second.accountId, GUEST_TENANT);
+      const secondStored = await stored(OTHER_USER);
+
+      await expect(auth.signOut(first.accountId)).resolves.toEqual({ last: false });
+
+      expect(await auth.accounts()).toEqual([second]);
+      expect(await stored(USER)).toEqual([]);
+      expect(await stored(OTHER_USER)).toEqual(secondStored);
+
+      await expect(auth.signOut(second.accountId)).resolves.toEqual({ last: true });
+      expect(await auth.accounts()).toEqual([]);
+      expect(await stored(OTHER_USER)).toEqual([]);
+    }, 20_000);
+  });
 });

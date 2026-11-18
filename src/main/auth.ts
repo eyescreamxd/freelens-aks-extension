@@ -76,6 +76,7 @@ function toAccountInfo(a: MsalAccount): AccountInfo {
 
 export class AuthService {
   private app?: PublicClientApplication;
+  /** What the persisted cache holds: read from storage once, then whatever was last written to it. */
   private loaded?: Promise<string | undefined>;
   /** The last read of the persisted cache failed: memory is empty, the stored accounts may well be intact. */
   private readFailed = false;
@@ -85,15 +86,17 @@ export class AuthService {
     this.now = deps.now ?? (() => new Date());
   }
 
-  /** Reads the persisted cache only on the first access; later accesses keep MSAL's in-memory cache. */
+  /**
+   * Hands MSAL the persisted cache before every access, as it requires: `acquireTokenSilent` clears its in-memory
+   * cache and rebuilds it from the snapshot the last `deserialize` gave it, and `serialize` merges memory into that
+   * snapshot. A snapshot kept from the first access would bring back every account and token removed since. Storage
+   * is read only on the first access (a keychain prompt is not repeated per token); after that, the snapshot is what
+   * was last written.
+   */
   private readonly cachePlugin: ICachePlugin = {
     beforeCacheAccess: async (ctx: TokenCacheContext) => {
-      if (this.loaded) {
-        await this.loaded;
-        return;
-      }
       // An unreadable cache counts as empty.
-      this.loaded = this.deps.secrets.readMsalCache().catch(() => {
+      this.loaded ??= this.deps.secrets.readMsalCache().catch(() => {
         this.readFailed = true;
         return undefined;
       });
@@ -107,7 +110,9 @@ export class AuthService {
     },
     afterCacheAccess: async (ctx: TokenCacheContext) => {
       if (!ctx.cacheHasChanged) return;
-      await this.deps.secrets.writeMsalCache(ctx.tokenCache.serialize());
+      const serialized = ctx.tokenCache.serialize();
+      await this.deps.secrets.writeMsalCache(serialized);
+      this.loaded = Promise.resolve(serialized);
       // What is stored now equals memory, so there is nothing left to recover.
       this.readFailed = false;
     },
@@ -236,10 +241,15 @@ export class AuthService {
     }
   }
 
+  /**
+   * Removes the account with every tenant profile and token. MSAL removes by home account ID and environment, so one
+   * removal per environment the account is cached under.
+   */
   async signOut(accountId: string): Promise<{ last: boolean }> {
     const cache = this.getApp().getTokenCache();
-    const account = await cache.getAccountByHomeId(accountId);
-    if (account) await cache.removeAccount(account);
+    const entries = (await cache.getAllAccounts()).filter((a) => a.homeAccountId === accountId);
+    const byEnvironment = new Map(entries.map((a) => [a.environment, a]));
+    for (const account of byEnvironment.values()) await cache.removeAccount(account);
     this.deps.setOrder(this.deps.getOrder().filter((id) => id !== accountId));
     const last = (await this.cacheAccounts()).length === 0;
     if (last) await this.deps.secrets.clearAll();
