@@ -33,16 +33,6 @@ of a refresh has no field there: it is the `concurrency` value of the extension'
 (`aks-connector-store`), 4 by default. Freelens reads it at activation and clamps it to 1–16;
 anything that is not a number counts as 4.
 
-## Catalog
-
-Catalog → Clusters gets Tenant, Subscription and Resource group columns, which sort and search,
-for the AKS clusters; other clusters leave them empty. Above the table, the Azure block lists the
-clusters by tenant and subscription with their status and a Connect button. Detailed adds the
-Kubernetes version, region, power state, sign-in mode and resource group; the view and whether the
-block is collapsed are kept in the extension's store. Connect in the Azure block navigates to the
-cluster directly, so `onBeforeRun` hooks of other extensions do not run from it; opening the row in
-the table runs them.
-
 ## Development loop
 
 ```sh

@@ -162,8 +162,7 @@ export default class AksMain extends Main.LensExtension {
             refreshing: false,
             signingIn: false,
           };
-          // The store is loaded here, so the catalog view can still be saved.
-          bind(createUnavailableHandlers(() => status, undefined, store));
+          bind(createUnavailableHandlers(() => status));
           status.helper = await prepareHelper(helperPath, execCommand);
           ipc.broadcast(IPC.statusChanged, status);
           return;

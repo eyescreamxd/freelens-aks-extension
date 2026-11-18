@@ -1,6 +1,5 @@
 import { Common } from "@freelensapp/extensions";
 import { action, observable, toJS } from "mobx";
-import { type CatalogView, DEFAULT_CATALOG_VIEW } from "./catalog-tree";
 import {
   type AksCluster,
   AZURE_CLI_CLIENT_ID,
@@ -9,7 +8,7 @@ import {
   clampConcurrency,
   DEFAULT_CONCURRENCY,
 } from "./model";
-import { toCatalogView, toClusterInfo, toClusters, toEndpointId, toStringList } from "./store-shape";
+import { toClusterInfo, toClusters, toEndpointId, toStringList } from "./store-shape";
 
 export interface AksStoreModel {
   clientId: string;
@@ -23,8 +22,6 @@ export interface AksStoreModel {
   overrides: Record<string, ClusterOverrides>;
   clusterInfo: Record<string, ClusterInfo>;
   lastRefresh?: string;
-  /** View of the Azure block in the catalog; a file without it, or with an invalid one, gets the default. */
-  catalogView: CatalogView;
 }
 
 const countOf = (value: unknown): number =>
@@ -47,7 +44,6 @@ export class AksStore extends Common.Store.ExtensionStore<AksStoreModel> {
   @observable accessor overrides: Record<string, ClusterOverrides> = {};
   @observable accessor clusterInfo: Record<string, ClusterInfo> = {};
   @observable accessor lastRefresh: string | undefined = undefined;
-  @observable accessor catalogView: CatalogView = { ...DEFAULT_CATALOG_VIEW };
 
   constructor() {
     super({
@@ -59,7 +55,6 @@ export class AksStore extends Common.Store.ExtensionStore<AksStoreModel> {
         clusters: {},
         overrides: {},
         clusterInfo: {},
-        catalogView: { ...DEFAULT_CATALOG_VIEW },
       },
     });
   }
@@ -78,7 +73,6 @@ export class AksStore extends Common.Store.ExtensionStore<AksStoreModel> {
       ["cluster infos", countOf(data.clusterInfo), Object.keys(this.clusterInfo).length],
     ]);
     this.lastRefresh = typeof data.lastRefresh === "string" ? data.lastRefresh : undefined;
-    this.catalogView = toCatalogView(data.catalogView);
   }
 
   /**
@@ -98,7 +92,6 @@ export class AksStore extends Common.Store.ExtensionStore<AksStoreModel> {
       overrides: toJS(this.overrides),
       clusterInfo: toJS(this.clusterInfo),
       ...(this.lastRefresh === undefined ? {} : { lastRefresh: this.lastRefresh }),
-      catalogView: toJS(this.catalogView),
     };
   }
 
@@ -130,11 +123,6 @@ export class AksStore extends Common.Store.ExtensionStore<AksStoreModel> {
 
   @action setEndpointId(id: string | undefined): void {
     this.endpointId = id;
-  }
-
-  /** Main only, on the renderer's request: a renderer write would sync its whole, possibly stale, model back to main. */
-  @action setCatalogView(next: CatalogView): void {
-    this.catalogView = next;
   }
 
   @action setLastRefresh(iso: string | undefined): void {

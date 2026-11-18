@@ -1,10 +1,8 @@
 import { type AksStatus, IPC, type IpcResult } from "../common/ipc";
 import { isDnsHostname, isTenantId } from "../common/model";
-import { parseCatalogView } from "../common/store-shape";
 import { NeedsSignInError } from "./auth";
 import { errorMessage } from "./controller";
 
-import type { CatalogView } from "../common/catalog-tree";
 import type { AksCluster, AuthMode, ClusterOverrides, ServerKind } from "../common/model";
 import type { AccountInfo, AuthService } from "./auth";
 import type { CredentialBroker } from "./broker";
@@ -42,7 +40,6 @@ export interface HandlerDeps {
     readonly clusters: Record<string, AksCluster>;
     setClusters(clusters: Record<string, AksCluster>): void;
     setOverrides(key: string, overrides: ClusterOverrides | undefined): void;
-    setCatalogView(next: CatalogView): void;
   };
   /** Hands a rotated nonce to the helper server and the kubeconfig writer. */
   setNonce: (nonce: string) => void;
@@ -61,18 +58,10 @@ export interface AksHandlers {
   refreshCluster(clusterKey: unknown): Promise<IpcResult>;
   resetAdmin(clusterKey: unknown): Promise<IpcResult<string>>;
   setOverrides(clusterKey: unknown, overrides: unknown): Promise<IpcResult>;
-  setCatalogView(view: unknown): Promise<IpcResult>;
 }
 
 const MODES: readonly AuthMode[] = ["entra", "admin"];
 const SERVERS: readonly ServerKind[] = ["public", "private"];
-
-/** Stores the view of the catalog's Azure block, checked as on load; an invalid one is refused. */
-function storeCatalogView(store: { setCatalogView(next: CatalogView): void }, view: unknown): void {
-  const next = parseCatalogView(view);
-  if (next === undefined) throw new Error("Invalid catalog view");
-  store.setCatalogView(next);
-}
 
 function isNonEmptyString(v: unknown): v is string {
   return typeof v === "string" && v !== "";
@@ -239,21 +228,11 @@ export function createHandlers(deps: HandlerDeps): AksHandlers {
         // Rewrites only files whose content changed, e.g. a new server; no ARM call.
         await controller.applyAll();
       }),
-
-    // A display preference: no kubeconfig, catalog or ARM work, so no exclusive section either.
-    setCatalogView: (view) => run(async () => storeCatalogView(store, view)),
   };
 }
 
-/**
- * Handlers for a host without usable secure storage, or a failed activation: status only, everything else refused.
- * Given the loaded store, the catalog view can still be saved; a failed activation may have no store, and refuses it.
- */
-export function createUnavailableHandlers(
-  status: () => AksStatus,
-  reason: string = UNAVAILABLE,
-  store?: { setCatalogView(next: CatalogView): void },
-): AksHandlers {
+/** Handlers for a host without usable secure storage, or a failed activation: status only, everything else refused. */
+export function createUnavailableHandlers(status: () => AksStatus, reason: string = UNAVAILABLE): AksHandlers {
   const refuse = async (): Promise<IpcResult<never>> => ({ ok: false, error: reason });
   return {
     status: async () => ({ ok: true, value: status() }),
@@ -264,17 +243,6 @@ export function createUnavailableHandlers(
     refreshCluster: refuse,
     resetAdmin: refuse,
     setOverrides: refuse,
-    setCatalogView:
-      store === undefined
-        ? refuse
-        : async (view) => {
-            try {
-              storeCatalogView(store, view);
-              return { ok: true, value: undefined };
-            } catch (error) {
-              return { ok: false, error: errorMessage(error) };
-            }
-          },
   };
 }
 
@@ -290,5 +258,4 @@ export function bindHandlers(handle: Handle, handlers: AksHandlers): void {
   handle(IPC.refreshCluster, (_event, clusterKey) => handlers.refreshCluster(clusterKey));
   handle(IPC.resetAdmin, (_event, clusterKey) => handlers.resetAdmin(clusterKey));
   handle(IPC.setOverrides, (_event, clusterKey, overrides) => handlers.setOverrides(clusterKey, overrides));
-  handle(IPC.setCatalogView, (_event, view) => handlers.setCatalogView(view));
 }

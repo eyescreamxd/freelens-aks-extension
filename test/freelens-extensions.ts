@@ -68,15 +68,16 @@ function KubeObjectListLayout({ store, renderTableContents }: KubeObjectListLayo
   );
 }
 
-interface ButtonStubProps extends Record<string, unknown> {
+interface ButtonStubProps {
   label?: React.ReactNode;
   children?: React.ReactNode;
+  disabled?: boolean;
+  onClick?: () => void;
 }
 
-// The host's button renders `label` or its children in a `<button>`, and
-// passes its other props (`disabled`, `onClick`, `title`, `aria-*`) to it.
-function Button({ label, children, ...rest }: ButtonStubProps) {
-  return React.createElement("button", { type: "button", ...rest }, label ?? children);
+// The host's button renders `label` or its children in a `<button>`.
+function Button({ label, children, disabled, onClick }: ButtonStubProps) {
+  return React.createElement("button", { type: "button", disabled, onClick }, label ?? children);
 }
 
 export const Renderer = {
@@ -84,8 +85,6 @@ export const Renderer = {
     appPreferences: unknown[] = [];
     appPreferenceTabs: unknown[] = [];
     entitySettings: unknown[] = [];
-    additionalCategoryColumns: unknown[] = [];
-    customCategoryViews: unknown[] = [];
   },
   // The host's Ipc: one instance per extension, `invoke` and `listen` are spied on by the tests that need them.
   Ipc: class Ipc {
@@ -102,14 +101,10 @@ export const Renderer = {
       info: vi.fn(),
     },
   },
-  // `getForGroupKind` and `getById` are spied on by the tests that need a
-  // category or an entity.
+  // `getForGroupKind` is spied on by the tests that need a category.
   Catalog: {
     catalogCategories: {
       getForGroupKind: (_group: string, _kind: string): unknown => undefined,
-    },
-    catalogEntities: {
-      getById: (_id: string): unknown => undefined,
     },
   },
   Navigation: {

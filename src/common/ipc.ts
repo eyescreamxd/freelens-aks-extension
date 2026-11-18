@@ -10,7 +10,6 @@ export const IPC = {
   refreshCluster: "aks:refresh-cluster",
   resetAdmin: "aks:reset-admin",
   setOverrides: "aks:set-overrides",
-  setCatalogView: "aks:set-catalog-view",
   statusChanged: "aks:status-changed",
 } as const;
 
