@@ -39,7 +39,9 @@ Catalog → Clusters gets Tenant, Subscription and Resource group columns, which
 for the AKS clusters; other clusters leave them empty. Above the table, the Azure block lists the
 clusters by tenant and subscription with their status and a Connect button. Detailed adds the
 Kubernetes version, region, power state, sign-in mode and resource group; the view and whether the
-block is collapsed are kept in the extension's store.
+block is collapsed are kept in the extension's store. Connect in the Azure block navigates to the
+cluster directly, so `onBeforeRun` hooks of other extensions do not run from it; opening the row in
+the table runs them.
 
 ## Development loop
 
