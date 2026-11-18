@@ -168,7 +168,8 @@ export default class AksMain extends Main.LensExtension {
         alive() ? handler(event, ...args) : Promise.resolve({ ok: false, error: STOPPING }),
       );
     let source: AksStatus["storageSource"];
-    // Before anything is read or written: a previous instance still running stops serving and writing here.
+    // Before anything is read or written: a previous instance still running (lost by the host, or being deactivated)
+    // has stopped by the time this returns, or ran out of time to.
     const takeover: Takeover = await takeOver(this.occupant as Occupant, DRAIN_MS);
 
     await guardActivation(

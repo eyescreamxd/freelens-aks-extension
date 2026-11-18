@@ -55,8 +55,11 @@ const creds = vi.hoisted(() => {
   const state = {
     settle: undefined as ((available: boolean) => void) | undefined,
     sets: 0,
+    /** How many credential stores activations opened: one per activation that got that far. */
+    made: 0,
     values: new Map<string, string>(),
     make(): CredentialsLike {
+      state.made++;
       let resolveAvailable: (available: boolean) => void = () => undefined;
       const available = new Promise<boolean>((resolve) => {
         resolveAvailable = resolve;
@@ -294,6 +297,37 @@ describe("AksMain reinstalled while it runs", () => {
     await Promise.all([teardown, oldActivation, activation]);
 
     expect(ipcHandlers.size).toBe(8);
+    expect(statusHandler()?.owner).toBe(current);
+  });
+
+  it("reads nothing until a previous instance the host is deactivating has stopped", async () => {
+    let release: () => void = () => undefined;
+    helper.hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const old = newExtension();
+    creds.settle = undefined;
+    const oldActivation = old.onActivate();
+    await vi.waitFor(() => expect(creds.settle).toBeTypeOf("function"));
+    settleAvailable(false);
+    await vi.waitFor(() => expect(ipcHandlers.size).toBe(8));
+    const teardown = hostDeactivate(old);
+    helper.hold = undefined;
+
+    const opened = creds.made;
+    creds.settle = undefined;
+    const current = newExtension();
+    const activation = current.onActivate();
+    await settled(50);
+    // The old instance is still draining: the new one has not opened its credentials yet.
+    expect(creds.made).toBe(opened);
+
+    release();
+    await Promise.all([teardown, oldActivation]);
+    await vi.waitFor(() => expect(creds.settle).toBeTypeOf("function"));
+    expect(creds.made).toBe(opened + 1);
+    settleAvailable(false);
+    await activation;
     expect(statusHandler()?.owner).toBe(current);
   });
 

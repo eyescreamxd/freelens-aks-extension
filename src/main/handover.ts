@@ -5,7 +5,8 @@ import { createHash } from "node:crypto";
  * re-enables the superseded build for a moment (the renderer enables the extension before main has swapped the build),
  * and the loader then loads the new build without waiting for the old instance to be torn down, or without tearing it
  * down at all when it is removed while still activating. Both instances answer on the same IPC channels, which the
- * host names per extension, not per instance. This module lets the newest instance take over from the previous one.
+ * host names per extension, not per instance. This module lets the newest instance take over from the previous one:
+ * the new instance reads and writes nothing until the previous one has stopped or ran out of time to.
  */
 
 /** The instance that serves the extension's channels, as the next instance sees it. */
@@ -33,33 +34,38 @@ export function clearOccupant(): void {
   slots[SLOT_KEY] = undefined;
 }
 
+/** Settles when `work` settles or after `ms`, whichever comes first. */
+async function settleWithin(work: Promise<unknown>, ms: number): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([
+    work.catch(() => undefined),
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, ms);
+    }),
+  ]);
+  clearTimeout(timer);
+}
+
 /**
- * Makes `next` the occupant. A previous occupant the host has not deactivated is stopped here (within `stopMs`): the
- * host lost it, and nothing else will. One the host is deactivating stops on its own; its channels are released once
- * its `onDeactivate` has returned, which is when the host removes them.
+ * Makes `next` the occupant and settles once the previous occupant has stopped, or after `stopMs`. One the host has
+ * not deactivated is stopped here: the host lost it, and nothing else will; its channels may be released at once. One
+ * the host is deactivating stops on its own and is waited for; its channels are released once its `onDeactivate` has
+ * returned, which is when the host removes them.
  */
 export async function takeOver(next: Occupant, stopMs: number): Promise<Takeover> {
   const previous = slots[SLOT_KEY];
   slots[SLOT_KEY] = next;
   if (previous === undefined || previous === next) return { mayRelease: () => false };
+  const deactivation = previous.deactivation;
+  if (deactivation === undefined) {
+    await settleWithin(previous.stop(), stopMs);
+    return { mayRelease: () => true };
+  }
   let returned = false;
-  const observe = (deactivation: Promise<void>): void => {
-    // A macrotask later: the host runs the instance's disposers right after `onDeactivate` returns.
-    void deactivation.then(() => setTimeout(() => (returned = true), 0));
-  };
-  if (previous.deactivation === undefined) {
-    let timer: NodeJS.Timeout | undefined;
-    await Promise.race([
-      previous.stop().catch(() => undefined),
-      new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, stopMs);
-      }),
-    ]);
-    clearTimeout(timer);
-  } else observe(previous.deactivation);
-  return {
-    mayRelease: () => (previous.deactivation === undefined ? true : returned),
-  };
+  // A macrotask later: the host runs the instance's disposers right after `onDeactivate` returns.
+  void deactivation.then(() => setTimeout(() => (returned = true), 0));
+  await settleWithin(deactivation, stopMs);
+  return { mayRelease: () => returned };
 }
 
 /** Whether `occupant` is still the one serving. */

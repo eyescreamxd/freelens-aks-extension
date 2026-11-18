@@ -32,7 +32,7 @@ describe("takeOver", () => {
     expect(takeover.mayRelease()).toBe(true);
   });
 
-  it("leaves the channels of an instance being deactivated until its onDeactivate returned", async () => {
+  it("waits for an instance being deactivated, and leaves its channels until its onDeactivate returned", async () => {
     let returned: () => void = () => undefined;
     const deactivating = occupant(
       new Promise<void>((resolve) => {
@@ -40,13 +40,38 @@ describe("takeOver", () => {
       }),
     );
     await takeOver(deactivating, 100);
-    const takeover = await takeOver(occupant(), 100);
+    let settled = false;
+    const taking = takeOver(occupant(), 1000).then((takeover) => {
+      settled = true;
+      return takeover;
+    });
+    await tick();
+    expect(settled).toBe(false);
     expect(deactivating.stop).not.toHaveBeenCalled();
-    expect(takeover.mayRelease()).toBe(false);
     returned();
+    const takeover = await taking;
     await tick();
     await tick();
     expect(takeover.mayRelease()).toBe(true);
+  });
+
+  it("stops waiting for an instance whose deactivation never ends after the bound", async () => {
+    vi.useFakeTimers();
+    try {
+      await takeOver(occupant(new Promise<void>(() => undefined)), 100);
+      let settled = false;
+      const taking = takeOver(occupant(), 500).then((takeover) => {
+        settled = true;
+        return takeover;
+      });
+      await vi.advanceTimersByTimeAsync(499);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toBe(true);
+      expect((await taking).mayRelease()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
