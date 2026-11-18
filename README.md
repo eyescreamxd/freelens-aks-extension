@@ -26,6 +26,13 @@ Open Extensions (`ctrl`+`shift`+`E` or `cmd`+`shift`+`E`), enter the path to thi
 (the one with `package.json`) and press Install. Freelens runs the extension from `dist/` and
 lists it as unverified.
 
+Uninstalling the extension removes what it created: the Azure accounts and every secret, the
+kubeconfigs of its clusters, the exec helper and the settings in its store. Freelens gives
+extensions no uninstall hook, so the extension notices that its installed copy was deleted
+within a few seconds of being deactivated, and clears the data then. Disabling the extension
+keeps all of it. An install from a folder, like the one above, is not deleted by Freelens on
+uninstall, so it keeps the data too: sign out of every account to remove it.
+
 ## Settings
 
 Preferences has the client ID and the Azure accounts. The number of parallel credential calls
