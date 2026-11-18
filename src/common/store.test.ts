@@ -243,31 +243,15 @@ describe("AksStore sync to the other process", () => {
   });
 });
 
-describe("AksStore wipe on uninstall", () => {
-  it("restarts the host's sync, resets every persisted field to its default and stops the sync again", () => {
-    const s = new AksStore();
-    const sync = { stopSyncing: vi.fn(), loadAndStartSyncing: vi.fn() };
-    const events: string[] = [];
-    const extension = { name: "ext" };
-    // The host stopped syncing on deactivation; loadExtension reads the file and starts writing changes again.
-    const load = vi.spyOn(s, "loadExtension").mockImplementation(function (this: AksStore) {
-      events.push(`load:${this.accountOrder.length}`);
-      (this as unknown as { persistentStorage: typeof sync }).persistentStorage = sync;
-      this.fromStore({ accountOrder: ["a"], clientId: "x", concurrency: 2, endpointId: "0123456789abcdef" });
-      this.setClusters({ [KEY]: cluster(KEY) });
-      this.setOverrides(KEY, { mode: "admin" });
-      this.setLastRefresh("2026-11-17T00:00:00Z");
-    });
-    sync.stopSyncing.mockImplementation(() => {
-      events.push(`stop:${s.accountOrder.length}`);
-    });
-
-    s.wipe(extension as never);
-
-    expect(load).toHaveBeenCalledWith(extension);
-    // Stopped only after the reset, so the host wrote the reset model.
-    expect(events).toEqual(["load:0", "stop:0"]);
-    expect(s.toJSON()).toEqual(new AksStore().toJSON());
+describe("AksStore after an uninstall removed its file", () => {
+  it("loads defaults for every field, which is what a new install reads from the missing file", () => {
+    const s = loaded({ accountOrder: ["a"], clientId: "x", concurrency: 2, endpointId: "0123456789abcdef" });
+    s.setLastRefresh("2026-11-17T00:00:00Z");
+    s.fromStore({});
+    const model = s.toJSON();
+    expect(model).not.toHaveProperty("endpointId");
+    expect(model).not.toHaveProperty("lastRefresh");
+    expect(model).toEqual(new AksStore().toJSON());
     expect(s.clientId).toBe(AZURE_CLI_CLIENT_ID);
   });
 });

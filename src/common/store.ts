@@ -35,6 +35,9 @@ function warnDropped(counts: Array<[what: string, stored: number, kept: number]>
   Common.logger.warn(`[AKS-CONNECTOR]: the store file had entries that failed its checks and were dropped: ${parts}`);
 }
 
+/** The store file is `<configName>.json`; an uninstall removes it. */
+export const STORE_CONFIG_NAME = "aks-connector-store";
+
 export class AksStore extends Common.Store.ExtensionStore<AksStoreModel> {
   @observable accessor clientId: string = AZURE_CLI_CLIENT_ID;
   @observable accessor concurrency = DEFAULT_CONCURRENCY;
@@ -47,7 +50,7 @@ export class AksStore extends Common.Store.ExtensionStore<AksStoreModel> {
 
   constructor() {
     super({
-      configName: "aks-connector-store",
+      configName: STORE_CONFIG_NAME,
       defaults: {
         clientId: AZURE_CLI_CLIENT_ID,
         concurrency: DEFAULT_CONCURRENCY,
@@ -127,23 +130,5 @@ export class AksStore extends Common.Store.ExtensionStore<AksStoreModel> {
 
   @action setLastRefresh(iso: string | undefined): void {
     this.lastRefresh = iso;
-  }
-
-  /** Every persisted field back to its default, as on a first start. */
-  @action private resetToDefaults(): void {
-    this.fromStore({});
-  }
-
-  /**
-   * Resets the store file after an uninstall. The host stops writing the store when it deactivates the extension, so
-   * the sync is started again (which reads the file), the fields reset (which writes them) and the sync stopped.
-   */
-  wipe(extension: Parameters<AksStore["loadExtension"]>[0]): void {
-    this.loadExtension(extension);
-    try {
-      this.resetToDefaults();
-    } finally {
-      this.persistentStorage?.stopSyncing();
-    }
   }
 }

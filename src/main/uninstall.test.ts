@@ -7,8 +7,8 @@ import {
   installPresence,
   managedInstallDirectory,
   nextActivationEpoch,
-  once,
   type UninstallWatchDeps,
+  type WipeDeps,
   watchForUninstall,
   wipeExtensionData,
 } from "./uninstall";
@@ -157,20 +157,12 @@ describe("installPresence", () => {
   });
 });
 
-describe("once", () => {
-  it("runs the task a single time and hands every caller the same promise", async () => {
-    const task = vi.fn(async () => undefined);
-    const run = once(task);
-    await Promise.all([run(), run()]);
-    await run();
-    expect(task).toHaveBeenCalledTimes(1);
-  });
-});
-
 describe("wipeExtensionData", () => {
   let folder: string;
+  let storeFile: string;
   beforeEach(async () => {
     folder = await mkdtemp(path.join(os.tmpdir(), "aks-wipe-"));
+    storeFile = path.join(folder, "extension-store", "aks-connector-store.json");
   });
   afterEach(async () => {
     await rm(folder, { recursive: true, force: true });
@@ -180,61 +172,76 @@ describe("wipeExtensionData", () => {
     await writeFile(path.join(folder, "credentials.json"), "{}");
     await writeFile(path.join(folder, "credentials.json.unreadable-20261117T000000000Z"), "{}");
     await writeFile(path.join(folder, ".credentials.0123456789abcdef.tmp"), "{}");
+    await writeFile(path.join(folder, "install.json"), "{}");
     await mkdir(path.join(folder, "kubeconfigs", "t"), { recursive: true });
     await writeFile(path.join(folder, "kubeconfigs", "t", "k.yaml"), "x");
     await mkdir(path.join(folder, "bin"));
     await writeFile(path.join(folder, "bin", "helper.mjs"), "x");
     await writeFile(path.join(folder, "unrelated.txt"), "keep");
+    await mkdir(path.dirname(storeFile));
+    await writeFile(storeFile, JSON.stringify({ endpointId: "0123456789abcdef", lastRefresh: "2026-11-17T00:00:00Z" }));
   }
 
-  it("clears the secrets, removes the extension's files and resets the store", async () => {
-    await populate();
-    const order: string[] = [];
-    const secrets = { clearAll: vi.fn(async () => void order.push("secrets")) };
-    const store = { wipe: vi.fn(() => void order.push("store")) };
-    const log = vi.fn();
-    await wipeExtensionData({ folder, secrets, store, log });
-    expect(secrets.clearAll).toHaveBeenCalledTimes(1);
-    expect(store.wipe).toHaveBeenCalledTimes(1);
-    expect(order).toEqual(["secrets", "store"]);
-    expect(await readdir(folder)).toEqual(["unrelated.txt"]);
-    expect(log).not.toHaveBeenCalled();
+  const deps = (overrides: Partial<WipeDeps> = {}): WipeDeps => ({
+    folder,
+    secrets: { clearAll: vi.fn(async () => undefined) },
+    storeFile,
+    current: () => true,
+    log: vi.fn(),
+    ...overrides,
   });
 
-  it("goes on after a step fails and logs a fixed message", async () => {
+  it("clears the secrets, removes the extension's files and the store file", async () => {
     await populate();
-    const secrets = { clearAll: vi.fn(async () => Promise.reject(new Error(`secret ${folder}`))) };
-    const store = {
-      wipe: vi.fn(() => {
-        throw new Error("store");
-      }),
-    };
-    const log = vi.fn();
-    await expect(wipeExtensionData({ folder, secrets, store, log })).resolves.toBeUndefined();
-    expect(await readdir(folder)).toEqual(["unrelated.txt"]);
-    expect(log.mock.calls.map(([m]) => m)).toEqual([
-      "[AKS-CONNECTOR]: uninstall cleanup: clearing the secrets failed",
-      "[AKS-CONNECTOR]: uninstall cleanup: resetting the store failed",
-    ]);
+    const d = deps();
+    await expect(wipeExtensionData(d)).resolves.toBe("done");
+    expect(d.secrets?.clearAll).toHaveBeenCalledTimes(1);
+    expect((await readdir(folder)).sort()).toEqual(["extension-store", "unrelated.txt"]);
+    // The host writes the model key by key and never deletes one: the file itself has to go.
+    expect(await readdir(path.dirname(storeFile))).toEqual([]);
+    expect(d.log).not.toHaveBeenCalled();
+  });
+
+  it("goes on after a step fails, logs a fixed message and reports the failure", async () => {
+    await populate();
+    const d = deps({ secrets: { clearAll: vi.fn(async () => Promise.reject(new Error(`secret ${folder}`))) } });
+    await expect(wipeExtensionData(d)).resolves.toBe("failed");
+    expect((await readdir(folder)).sort()).toEqual(["extension-store", "unrelated.txt"]);
+    expect(await readdir(path.dirname(storeFile))).toEqual([]);
+    expect(vi.mocked(d.log).mock.calls).toEqual([["[AKS-CONNECTOR]: uninstall cleanup: clearing the secrets failed"]]);
+  });
+
+  it("stops before the next step once another activation started", async () => {
+    await populate();
+    let current = true;
+    const d = deps({
+      current: () => current,
+      secrets: {
+        clearAll: vi.fn(async () => {
+          current = false;
+        }),
+      },
+    });
+    await expect(wipeExtensionData(d)).resolves.toBe("superseded");
+    const left = await readdir(folder);
+    expect(left).toEqual(expect.arrayContaining(["kubeconfigs", "bin", "credentials.json"]));
+    expect(await readdir(path.dirname(storeFile))).toEqual(["aks-connector-store.json"]);
   });
 
   it("is idempotent and works without a secret store", async () => {
     await populate();
-    const store = { wipe: vi.fn() };
-    const log = vi.fn();
-    await wipeExtensionData({ folder, secrets: undefined, store, log });
-    await wipeExtensionData({ folder, secrets: undefined, store, log });
-    expect(await readdir(folder)).toEqual(["unrelated.txt"]);
-    expect(log).not.toHaveBeenCalled();
+    await expect(wipeExtensionData(deps({ secrets: undefined }))).resolves.toBe("done");
+    const d = deps({ secrets: undefined });
+    await expect(wipeExtensionData(d)).resolves.toBe("done");
+    expect((await readdir(folder)).sort()).toEqual(["extension-store", "unrelated.txt"]);
+    expect(d.log).not.toHaveBeenCalled();
   });
 
-  it("removes nothing outside the folder when the folder is unknown", async () => {
+  it("removes nothing in the folder when the folder is unknown", async () => {
     await populate();
-    const secrets = { clearAll: vi.fn(async () => undefined) };
-    const store = { wipe: vi.fn() };
-    await wipeExtensionData({ folder: undefined, secrets, store, log: vi.fn() });
-    expect(secrets.clearAll).toHaveBeenCalledTimes(1);
-    expect(store.wipe).toHaveBeenCalledTimes(1);
-    expect((await readdir(folder)).length).toBe(6);
+    const d = deps({ folder: undefined });
+    await expect(wipeExtensionData(d)).resolves.toBe("done");
+    expect(d.secrets?.clearAll).toHaveBeenCalledTimes(1);
+    expect((await readdir(folder)).length).toBe(8);
   });
 });

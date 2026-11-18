@@ -6,7 +6,7 @@ import { Common, Main } from "@freelensapp/extensions";
 import { app, safeStorage, shell } from "electron";
 import { type AksStatus, IPC } from "../common/ipc";
 import { clampConcurrency, resolveClientId } from "../common/model";
-import { AksStore } from "../common/store";
+import { AksStore, STORE_CONFIG_NAME } from "../common/store";
 import { deactivateServices, guardActivation, type StoppableServices, startCatalog } from "./activation";
 import { ArmClient } from "./arm-client";
 import { ARM_SCOPE, AuthService } from "./auth";
@@ -28,7 +28,6 @@ import {
   installPresence,
   managedInstallDirectory,
   nextActivationEpoch,
-  once,
   UNINSTALL_CHECK_MS,
   UNINSTALL_WINDOW_MS,
   unrefSleep,
@@ -43,6 +42,10 @@ const REASSIGNED_NOTICE = "The credential endpoint was reassigned; kubeconfigs w
 const RECOVERED_NOTICE = "The credentials file was unreadable and was moved aside; sign in again";
 const REOPEN_FAILED = "Credential endpoint could not be reopened";
 const NONCE_NOTICE = "The helper secret could not be read and was replaced; kubeconfigs were rewritten";
+
+const LOG = "[AKS-CONNECTOR]";
+const WIPED = "its accounts, secrets and clusters were removed";
+const NOT_WIPED = "some of its data could not be removed";
 
 /** How long deactivation waits for activation and background work (refresh, catalog, secret writes) to settle. */
 const DRAIN_MS = 8_000;
@@ -98,17 +101,8 @@ export default class AksMain extends Main.LensExtension {
   /** What an uninstall wipes, kept past deactivation: the extension's folder and the last activation's secrets. */
   private folder: string | undefined;
   private secrets: SecretStore | undefined;
-  private readonly wipeOnce = once(async () => {
-    await wipeExtensionData({
-      folder: this.folder,
-      secrets: this.secrets,
-      store: { wipe: () => AksStore.getInstanceOrCreate<AksStore>().wipe(this) },
-      log: (message) => Common.logger.warn(message),
-    });
-    Common.logger.info(
-      "[AKS-CONNECTOR]: the extension was uninstalled; its accounts, secrets and clusters were removed",
-    );
-  });
+  /** At most one uninstall cleanup per instance. */
+  private wiping: Promise<void> | undefined;
 
   onActivate(): Promise<void> {
     nextActivationEpoch();
@@ -395,6 +389,27 @@ export default class AksMain extends Main.LensExtension {
     this.watchForUninstall();
   }
 
+  /** `<userData>/extension-store/<storeName>/aks-connector-store.json`, where the host keeps the store (2.0.0). */
+  private storeFile(): string {
+    return path.join(app.getPath("userData"), "extension-store", this.storeName, `${STORE_CONFIG_NAME}.json`);
+  }
+
+  /** Wipes what the extension created, once; the singleton store is left alone, its next load reads no file. */
+  private wipeAfterUninstall(current: () => boolean): Promise<void> {
+    this.wiping ??= wipeExtensionData({
+      folder: this.folder,
+      secrets: this.secrets,
+      storeFile: this.storeFile(),
+      current,
+      log: (message) => Common.logger.warn(message),
+    }).then((outcome) => {
+      if (outcome === "done") Common.logger.info(`${LOG}: the extension was uninstalled; ${WIPED}`);
+      else if (outcome === "failed") Common.logger.warn(`${LOG}: the extension was uninstalled; ${NOT_WIPED}`);
+      else Common.logger.info(`${LOG}: uninstall cleanup stopped: the extension was installed again`);
+    });
+    return this.wiping;
+  }
+
   /**
    * Not awaited: checks for a while whether this deactivation was an uninstall, and if so wipes what the extension
    * created. Nothing to check for an install registered in place, which an uninstall does not delete.
@@ -406,7 +421,7 @@ export default class AksMain extends Main.LensExtension {
     void watchForUninstall({
       installed: installPresence(dir),
       current: () => activationEpoch() === epoch,
-      wipe: this.wipeOnce,
+      wipe: () => this.wipeAfterUninstall(() => activationEpoch() === epoch),
       now: Date.now,
       sleep: unrefSleep,
       intervalMs: UNINSTALL_CHECK_MS,

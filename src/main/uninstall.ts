@@ -58,15 +58,6 @@ export function nextActivationEpoch(): number {
   return next;
 }
 
-/** Runs `task` once; every call returns the promise of that one run. */
-export function once(task: () => Promise<void>): () => Promise<void> {
-  let run: Promise<void> | undefined;
-  return () => {
-    run ??= task();
-    return run;
-  };
-}
-
 export interface UninstallWatchDeps {
   /** Whether the install directory is still there; a rejection counts as present. */
   installed: () => Promise<boolean>;
@@ -111,37 +102,57 @@ export interface WipeDeps {
   folder: string | undefined;
   /** The secret store of the last activation, when it got that far. */
   secrets: { clearAll(): Promise<void> } | undefined;
-  store: { wipe(): void };
+  /** `<userData>/extension-store/<storeName>/aks-connector-store.json`; the host never deletes a key, so the file goes. */
+  storeFile: string;
+  /** False once another activation started; checked before every step, the rest is skipped. */
+  current: () => boolean;
   log: (message: string) => void;
 }
 
+export type WipeOutcome = "done" | "failed" | "superseded";
+
 const PREFIX = "[AKS-CONNECTOR]: uninstall cleanup";
+
+/** The marker of the install the data belongs to, in the extension's folder (see `checkReinstall`). */
+export const INSTALL_MARKER = "install.json";
 
 /**
  * Removes everything the extension created: the secrets (with the host's store, its keys), the fallback credentials
- * file with its moved-aside copies and temps, the kubeconfigs, the exec helper, and the store's fields. Each step is
- * best effort and logs a fixed message; nothing outside the extension's folder and store is touched. Never rejects.
+ * file with its moved-aside copies and temps, the kubeconfigs, the exec helper, the install marker and the store file.
+ * Each step is best effort and logs a fixed message; nothing outside the extension's folder and store file is
+ * touched. Stops before the next step once another activation started. Never rejects.
  */
-export async function wipeExtensionData(deps: WipeDeps): Promise<void> {
-  const step = async (what: string, task: () => Promise<void> | void): Promise<void> => {
+export async function wipeExtensionData(deps: WipeDeps): Promise<WipeOutcome> {
+  const { folder } = deps;
+  const steps: Array<[what: string, task: () => Promise<void> | void]> = [
+    ["clearing the secrets", () => deps.secrets?.clearAll()],
+  ];
+  if (folder !== undefined) {
+    const credentialsFile = path.join(folder, "credentials.json");
+    const removeDir = (name: string) => () => fs.rm(path.join(folder, name), { recursive: true, force: true });
+    steps.push(
+      [
+        "removing the credentials file",
+        async () => {
+          await fs.rm(credentialsFile, { force: true });
+          await removeQuarantined(credentialsFile);
+        },
+      ],
+      ["removing the kubeconfigs", removeDir("kubeconfigs")],
+      ["removing the exec helper", removeDir("bin")],
+      ["removing the install marker", () => fs.rm(path.join(folder, INSTALL_MARKER), { force: true })],
+    );
+  }
+  steps.push(["removing the store file", () => fs.rm(deps.storeFile, { force: true })]);
+  let outcome: WipeOutcome = "done";
+  for (const [what, task] of steps) {
+    if (!deps.current()) return "superseded";
     try {
       await task();
     } catch {
       deps.log(`${PREFIX}: ${what} failed`);
+      outcome = "failed";
     }
-  };
-  await step("clearing the secrets", () => deps.secrets?.clearAll());
-  const { folder } = deps;
-  if (folder !== undefined) {
-    const credentialsFile = path.join(folder, "credentials.json");
-    await step("removing the credentials file", async () => {
-      await fs.rm(credentialsFile, { force: true });
-      await removeQuarantined(credentialsFile);
-    });
-    await step("removing the kubeconfigs", () =>
-      fs.rm(path.join(folder, "kubeconfigs"), { recursive: true, force: true }),
-    );
-    await step("removing the exec helper", () => fs.rm(path.join(folder, "bin"), { recursive: true, force: true }));
   }
-  await step("resetting the store", () => deps.store.wipe());
+  return outcome;
 }
