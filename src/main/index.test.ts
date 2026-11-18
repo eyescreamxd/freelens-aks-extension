@@ -24,7 +24,14 @@ const ipcHandlers = vi.hoisted(
 
 vi.mock("electron", () => ({
   app: { getPath: (name: string) => (name === "userData" ? where.userData : "") },
-  ipcMain: { removeHandler: (channel: string) => void ipcHandlers.delete(channel) },
+  ipcMain: {
+    // As Electron: one handler per channel, a second one throws.
+    handle: (channel: string, handler: (event: unknown, ...args: unknown[]) => Promise<unknown>) => {
+      if (ipcHandlers.has(channel)) throw new Error(`Attempted to register a second handler for '${channel}'`);
+      ipcHandlers.set(channel, { owner: undefined, handler });
+    },
+    removeHandler: (channel: string) => void ipcHandlers.delete(channel),
+  },
   safeStorage: {},
   shell: { openExternal: async () => undefined },
 }));

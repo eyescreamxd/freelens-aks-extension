@@ -18,7 +18,7 @@ import { DiscoveryService } from "./discovery";
 import { openEndpoint, rotateIfReassigned } from "./endpoint";
 import { execCommandFor } from "./exec-command";
 import { createHandlers, createUnavailableHandlers } from "./handlers";
-import { gateWrites, hostChannel, type Occupant, type Takeover, takeOver } from "./handover";
+import { gateWrites, hostChannel, type Occupant, releaseChannel, type Takeover, takeOver } from "./handover";
 import { HelperServer, prepareEndpointDir } from "./helper-server";
 import { createMsalNetworkClient, hostFetch } from "./http";
 import { bundleDir } from "./install-paths";
@@ -181,6 +181,7 @@ export default class AksMain extends Main.LensExtension {
         alive() ? handler(event, ...args) : Promise.resolve({ ok: false, error: STOPPING }),
       );
     let source: AksStatus["storageSource"];
+    let namingWarned = false;
     // Before anything is read or written: a previous instance still running (lost by the host, or being deactivated)
     // has stopped by the time this returns, or ran out of time to.
     const takeover: Takeover = await takeOver(this.occupant, DRAIN_MS);
@@ -197,8 +198,14 @@ export default class AksMain extends Main.LensExtension {
           stepMs: CLAIM_STEP_MS,
           release: (channel) => {
             if (!takeover.mayRelease()) return false;
-            ipcMain.removeHandler(hostChannel(this.id, channel));
-            return true;
+            if (releaseChannel(hostChannel(this.id, channel), ipcMain)) return true;
+            if (!namingWarned) {
+              namingWarned = true;
+              Common.logger.warn(
+                `${LOG}: cannot release the IPC channel ${channel}: the host's channel naming changed`,
+              );
+            }
+            return false;
           },
         },
       },

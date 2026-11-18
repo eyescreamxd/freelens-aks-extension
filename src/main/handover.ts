@@ -86,6 +86,27 @@ export function hostChannel(extensionId: string, channel: string): string {
   return `extensions@${createHash("sha256").update(extensionId).digest("hex")}:${channel}`;
 }
 
+/**
+ * Removes the handler a previous instance left on `name`, when that is where it is: a probe registration fails exactly
+ * when the channel is taken under that name. False when it is not, which means the host names its channels otherwise
+ * and the channel cannot be released; the probe is removed again.
+ */
+export function releaseChannel(
+  name: string,
+  ipc: { handle(name: string, handler: () => undefined): void; removeHandler(name: string): void },
+): boolean {
+  try {
+    ipc.handle(name, () => undefined);
+  } catch {
+    // Taken under the name we computed: the host's naming matches. Release it.
+    ipc.removeHandler(name);
+    return true;
+  }
+  // Not registered under that name, yet the host refused the channel: its naming changed.
+  ipc.removeHandler(name);
+  return false;
+}
+
 export type ChannelHandler = (event: unknown, ...args: unknown[]) => Promise<unknown>;
 
 export interface ClaimDeps {

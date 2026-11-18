@@ -1,6 +1,6 @@
 import { action, observable } from "mobx";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { clearOccupant, gateWrites, hostChannel, isOccupant, takeOver } from "./handover";
+import { clearOccupant, gateWrites, hostChannel, isOccupant, releaseChannel, takeOver } from "./handover";
 
 afterEach(() => clearOccupant());
 
@@ -99,6 +99,35 @@ describe("takeOver sealing", () => {
 describe("hostChannel", () => {
   it("names a channel as the host does: a sha256 of the extension id, then the channel", () => {
     expect(hostChannel("freelens-aks-extension", "aks:status")).toMatch(/^extensions@[0-9a-f]{64}:aks:status$/);
+  });
+});
+
+describe("releaseChannel", () => {
+  /** Electron's `ipcMain`: one handler per channel, a second one throws. */
+  function ipcMain(names: string[]) {
+    const handlers = new Set(names);
+    return {
+      handlers,
+      handle: vi.fn((name: string) => {
+        if (handlers.has(name)) throw new Error(`Attempted to register a second handler for '${name}'`);
+        handlers.add(name);
+      }),
+      removeHandler: vi.fn((name: string) => void handlers.delete(name)),
+    };
+  }
+
+  it("removes a channel registered under the name it computed", () => {
+    const name = hostChannel("ext", "aks:status");
+    const ipc = ipcMain([name]);
+    expect(releaseChannel(name, ipc)).toBe(true);
+    expect(ipc.handlers.has(name)).toBe(false);
+  });
+
+  it("reports a channel that is not registered under that name, and leaves no probe behind", () => {
+    const name = hostChannel("ext", "aks:status");
+    const ipc = ipcMain(["extensions@other-naming:aks:status"]);
+    expect(releaseChannel(name, ipc)).toBe(false);
+    expect([...ipc.handlers]).toEqual(["extensions@other-naming:aks:status"]);
   });
 });
 
