@@ -34,9 +34,10 @@ const cluster = (key: string, extra: Partial<AksCluster> = {}): AksCluster => ({
 
 function setup(
   clusters: AksCluster[],
-  opts: { phases?: Record<string, string>; view?: AksStore["catalogView"]; error?: string } = {},
+  opts: { phases?: Record<string, string>; view?: AksStore["catalogView"]; error?: string; accounts?: string[] } = {},
 ) {
   const store = new AksStore();
+  if (opts.accounts !== undefined) store.setAccountOrder(opts.accounts);
   store.setClusters(Object.fromEntries(clusters.map((c) => [c.key, c])));
   if (opts.error !== undefined) store.setInfo(clusters[0].key, { endpoints: {}, error: opts.error });
   if (opts.view !== undefined) store.setCatalogView(opts.view);
@@ -48,17 +49,29 @@ function setup(
   const setView = vi.fn();
   // The renderer never writes the store: main does, and the host syncs it back.
   const storeWrite = vi.spyOn(store, "setCatalogView");
-  render(<AzureCatalogView store={store} entities={entities} navigate={navigate} setView={setView} />);
-  return { store, navigate, setView, storeWrite };
+  const { container } = render(
+    <AzureCatalogView store={store} entities={entities} navigate={navigate} setView={setView} />,
+  );
+  return { store, navigate, setView, storeWrite, container };
 }
 
 const row = (name: string) => within(screen.getByRole("listitem", { name }));
 
 describe("AzureCatalogView", () => {
-  it("shows a sign-in hint when there are no clusters", () => {
+  it("shows a sign-in hint when there are no clusters and no accounts", () => {
     setup([]);
     expect(screen.getByText(/Sign in in Preferences → Azure AKS/)).toBeTruthy();
     expect(screen.queryByRole("list")).toBeNull();
+  });
+
+  it("renders nothing when accounts are signed in but there are no clusters", () => {
+    const { container } = setup([], { accounts: ["a"] });
+    expect(container.firstChild).toBeNull();
+  });
+
+  it("renders the tree for stored clusters even without accounts", () => {
+    setup([cluster(K1)], { accounts: [] });
+    expect(screen.getByText("alpha")).toBeTruthy();
   });
 
   it("compact view lists tenant, subscription and cluster names with status and Connect", () => {

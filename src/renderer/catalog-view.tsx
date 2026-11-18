@@ -14,7 +14,7 @@ const { Button } = Renderer.Component;
  * The part of `AksStore` the block reads; mobx tracks the reads, so the block follows refreshes. It never writes the
  * store: the host syncs the whole model, so a renderer write could roll back newer data in main.
  */
-type CatalogViewStore = Pick<AksStore, "clusters" | "clusterInfo" | "overrides" | "catalogView">;
+type CatalogViewStore = Pick<AksStore, "clusters" | "clusterInfo" | "overrides" | "accountOrder" | "catalogView">;
 
 /** The host's catalog entities, by ID; an entity of a stored cluster may not exist yet, or any more. */
 interface CatalogEntities {
@@ -102,6 +102,8 @@ export const AzureCatalogView = observer(function AzureCatalogView({
   const change = (patch: Partial<CatalogView>) => setView({ ...view, ...patch });
 
   if (tree.length === 0) {
+    // Signed in without clusters (yet): the table and Preferences say enough.
+    if (store.accountOrder.length > 0) return null;
     return (
       <div style={panelStyle}>
         <strong>Azure</strong> <span style={mutedStyle}>No AKS clusters yet. Sign in in Preferences → Azure AKS.</span>
