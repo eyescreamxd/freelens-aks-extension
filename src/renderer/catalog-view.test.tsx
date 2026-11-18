@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { fireEvent, render, screen, within } from "@testing-library/react";
+import { observable, runInAction } from "mobx";
 import { act } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { AksStore } from "../common/store";
@@ -196,6 +197,25 @@ describe("AzureCatalogView", () => {
 
   it("an unrecognised phase shows unknown", () => {
     setup([cluster(K1)], { phases: { [K1]: "warming-up" } });
+    expect(row("alpha").getByText("unknown")).toBeTruthy();
+  });
+
+  it("re-renders when an entity's phase changes", () => {
+    const store = new AksStore();
+    store.setClusters({ [K1]: cluster(K1) });
+    // The host's registry reads an observable map, as this fake does.
+    const phases = observable.map<string, string>({ [K1]: "disconnected" });
+    const entities = {
+      getById: (id: string) => {
+        const phase = phases.get(id);
+        return phase === undefined ? undefined : { status: { phase } };
+      },
+    };
+    render(<AzureCatalogView store={store} entities={entities} navigate={vi.fn()} setView={vi.fn()} />);
+    expect(row("alpha").getByText("disconnected")).toBeTruthy();
+    act(() => runInAction(() => phases.set(K1, "connected")));
+    expect(row("alpha").getByText("connected")).toBeTruthy();
+    act(() => runInAction(() => phases.delete(K1)));
     expect(row("alpha").getByText("unknown")).toBeTruthy();
   });
 

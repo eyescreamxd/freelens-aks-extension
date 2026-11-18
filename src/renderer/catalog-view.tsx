@@ -47,7 +47,8 @@ function Fact({ name, value }: { name: string; value: string }) {
   );
 }
 
-function ClusterRow({
+/** An observer of its own: it reads the entity's phase, which the parent's render does not track. */
+const ClusterRow = observer(function ClusterRow({
   item,
   overrides,
   detailed,
@@ -93,7 +94,7 @@ function ClusterRow({
       {info?.error !== undefined && <div style={warningStyle}>Cluster config: {info.error}</div>}
     </li>
   );
-}
+});
 
 /**
  * The Azure block above Catalog → Clusters: tenant → subscription → cluster, compact or detailed, collapsible. The view

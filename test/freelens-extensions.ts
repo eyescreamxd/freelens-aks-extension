@@ -102,10 +102,14 @@ export const Renderer = {
       info: vi.fn(),
     },
   },
-  // `getForGroupKind` is spied on by the tests that need a category.
+  // `getForGroupKind` and `getById` are spied on by the tests that need a
+  // category or an entity.
   Catalog: {
     catalogCategories: {
       getForGroupKind: (_group: string, _kind: string): unknown => undefined,
+    },
+    catalogEntities: {
+      getById: (_id: string): unknown => undefined,
     },
   },
   Navigation: {
