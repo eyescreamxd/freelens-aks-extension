@@ -26,9 +26,12 @@ import { SecretStore } from "./secret-store";
 import { installHelper, removeObsoleteHelpers, selfTestCommand } from "./self-test";
 import {
   activationEpoch,
+  checkReinstall,
+  INSTALL_MARKER,
   installPresence,
   managedInstallDirectory,
   nextActivationEpoch,
+  readInstallIdentity,
   UNINSTALL_CHECK_MS,
   UNINSTALL_IDLE_CHECK_MS,
   UNINSTALL_WINDOW_MS,
@@ -136,6 +139,17 @@ export default class AksMain extends Main.LensExtension {
       async (bind) => {
         const folder = await this.getExtensionFileFolder();
         this.folder = folder;
+        // Before the store and the accounts load: data an uninstall left (unseen by a running instance) goes first.
+        const log = (message: string): void => Common.logger.warn(message);
+        const reinstall = await checkReinstall({
+          markerFile: path.join(folder, INSTALL_MARKER),
+          managedDir: this.managedDir(),
+          identity: readInstallIdentity,
+          wipe: () =>
+            wipeExtensionData({ folder, secrets: undefined, storeFile: this.storeFile(), current: alive, log }),
+          log,
+        });
+        if (reinstall === "wiped") Common.logger.info(`${LOG}: data left by an earlier uninstall was removed`);
         const store = AksStore.getInstanceOrCreate<AksStore>();
         store.loadExtension(this);
         let controllerRef: AksController | undefined;
@@ -393,6 +407,11 @@ export default class AksMain extends Main.LensExtension {
     this.watchForUninstall(epoch);
   }
 
+  /** `<userData>/extensions/<name>`, which an uninstall deletes; undefined for an install from a folder. */
+  private managedDir(): string | undefined {
+    return managedInstallDirectory(bundleDir(), path.join(app.getPath("userData"), "extensions"));
+  }
+
   /** `<userData>/extension-store/<storeName>/aks-connector-store.json`, where the host keeps the store (2.0.0). */
   private storeFile(): string {
     return path.join(app.getPath("userData"), "extension-store", this.storeName, `${STORE_CONFIG_NAME}.json`);
@@ -420,7 +439,7 @@ export default class AksMain extends Main.LensExtension {
    * an uninstall does not delete.
    */
   private watchForUninstall(epoch: number): void {
-    const dir = managedInstallDirectory(bundleDir(), path.join(app.getPath("userData"), "extensions"));
+    const dir = this.managedDir();
     if (dir === undefined) return;
     void watchForUninstall({
       installed: installPresence(dir),

@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { removeQuarantined } from "./safe-storage-credentials";
@@ -158,6 +159,99 @@ export async function wipeExtensionData(deps: WipeDeps): Promise<WipeOutcome> {
       deps.log(`${PREFIX}: ${what} failed`);
       outcome = "failed";
     }
+  }
+  return outcome;
+}
+
+/** What tells one `<extensionsRoot>/<name>` directory from a new one at the same path. */
+export interface InstallIdentity {
+  dir: string;
+  ino: string;
+  birthtimeNs: string;
+}
+
+/** The identity of `dir` (`fs.stat` with bigints); undefined when it cannot be read. */
+export async function readInstallIdentity(dir: string): Promise<InstallIdentity | undefined> {
+  try {
+    const stat = await fs.stat(dir, { bigint: true });
+    return { dir, ino: stat.ino.toString(), birthtimeNs: stat.birthtimeNs.toString() };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * True only when the recorded and the current identity are of the same directory and differ in a field both know
+ * (a zero `ino` or `birthtimeNs` is unknown and not compared). Different `dir`, or nothing comparable: false.
+ */
+export function wasReinstalled(recorded: InstallIdentity, current: InstallIdentity): boolean {
+  if (path.relative(recorded.dir, current.dir) !== "") return false;
+  const differs = (a: string, b: string): boolean => a !== "0" && b !== "0" && a !== b;
+  return differs(recorded.ino, current.ino) || differs(recorded.birthtimeNs, current.birthtimeNs);
+}
+
+export interface ReinstallCheckDeps {
+  /** `<folder>/install.json`. */
+  markerFile: string;
+  /** From `managedInstallDirectory`; undefined for an install from a folder. */
+  managedDir: string | undefined;
+  identity: (dir: string) => Promise<InstallIdentity | undefined>;
+  wipe: () => Promise<unknown>;
+  log: (message: string) => void;
+}
+
+export type ReinstallOutcome = "wiped" | "recorded" | "cleared" | "unknown";
+
+const DIGITS = /^\d+$/;
+
+async function readMarker(file: string): Promise<InstallIdentity | undefined> {
+  try {
+    const parsed: unknown = JSON.parse(await fs.readFile(file, "utf8"));
+    if (typeof parsed !== "object" || parsed === null) return undefined;
+    const { dir, ino, birthtimeNs } = parsed as Record<string, unknown>;
+    if (typeof dir !== "string" || typeof ino !== "string" || typeof birthtimeNs !== "string") return undefined;
+    if (!DIGITS.test(ino) || !DIGITS.test(birthtimeNs)) return undefined;
+    return { dir, ino, birthtimeNs };
+  } catch {
+    return undefined;
+  }
+}
+
+async function writeMarker(file: string, identity: InstallIdentity): Promise<void> {
+  const temp = `${file}.${randomBytes(8).toString("hex")}.tmp`;
+  try {
+    await fs.writeFile(temp, JSON.stringify(identity), { mode: 0o600, flag: "wx" });
+    await fs.rename(temp, file);
+  } catch (error) {
+    await fs.rm(temp, { force: true }).catch(() => undefined);
+    throw error;
+  }
+}
+
+/**
+ * Run at activation, before the store and the accounts load. The host creates `<extensionsRoot>/<name>` again only
+ * after an uninstall deleted it, so an identity other than the one the last activation recorded means an uninstall
+ * happened that no running instance saw (the extension was disabled, or Freelens quit first): the data left then is
+ * wiped. The current identity is recorded either way. An install from a folder removes the marker, so that its data
+ * does not count as left behind when a managed install follows. Never rejects.
+ */
+export async function checkReinstall(deps: ReinstallCheckDeps): Promise<ReinstallOutcome> {
+  if (deps.managedDir === undefined) {
+    await fs.rm(deps.markerFile, { force: true }).catch(() => undefined);
+    return "cleared";
+  }
+  const current = await deps.identity(deps.managedDir).catch(() => undefined);
+  if (current === undefined) return "unknown";
+  const recorded = await readMarker(deps.markerFile);
+  let outcome: ReinstallOutcome = "recorded";
+  if (recorded !== undefined && wasReinstalled(recorded, current)) {
+    await deps.wipe().catch(() => undefined);
+    outcome = "wiped";
+  }
+  try {
+    await writeMarker(deps.markerFile, current);
+  } catch {
+    deps.log("[AKS-CONNECTOR]: could not record the install marker");
   }
   return outcome;
 }

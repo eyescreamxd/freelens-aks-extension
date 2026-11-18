@@ -1,14 +1,20 @@
-import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   activationEpoch,
+  checkReinstall,
+  type InstallIdentity,
   installPresence,
   managedInstallDirectory,
   nextActivationEpoch,
+  type ReinstallCheckDeps,
+  readInstallIdentity,
   type UninstallWatchDeps,
   type WipeDeps,
+  wasReinstalled,
   watchForUninstall,
   wipeExtensionData,
 } from "./uninstall";
@@ -273,5 +279,144 @@ describe("wipeExtensionData", () => {
     await expect(wipeExtensionData(d)).resolves.toBe("done");
     expect(d.secrets?.clearAll).toHaveBeenCalledTimes(1);
     expect((await readdir(folder)).length).toBe(8);
+  });
+});
+
+describe("wasReinstalled", () => {
+  const dir = path.resolve("root", "name");
+  const id = (ino: string, birthtimeNs: string, at = dir): InstallIdentity => ({ dir: at, ino, birthtimeNs });
+
+  it("is true when a known field differs", () => {
+    expect(wasReinstalled(id("1", "10"), id("2", "10"))).toBe(true);
+    expect(wasReinstalled(id("0", "10"), id("0", "20"))).toBe(true);
+  });
+
+  it("is false for the same identity, for unknown fields and for another directory", () => {
+    expect(wasReinstalled(id("1", "10"), id("1", "10"))).toBe(false);
+    expect(wasReinstalled(id("0", "0"), id("0", "0"))).toBe(false);
+    expect(wasReinstalled(id("1", "0"), id("0", "20"))).toBe(false);
+    expect(wasReinstalled(id("1", "10", path.resolve("other")), id("2", "20"))).toBe(false);
+  });
+});
+
+describe("readInstallIdentity", () => {
+  it("reads the inode and the creation time of a directory as strings", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "aks-identity-"));
+    try {
+      const identity = await readInstallIdentity(dir);
+      expect(identity?.dir).toBe(dir);
+      expect(identity?.ino).toMatch(/^\d+$/);
+      expect(identity?.birthtimeNs).toMatch(/^\d+$/);
+      await expect(readInstallIdentity(path.join(dir, "missing"))).resolves.toBeUndefined();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("checkReinstall", () => {
+  let folder: string;
+  let markerFile: string;
+  const managedDir = path.resolve("root", "extensions", "name");
+  const identity = (ino: string, birthtimeNs = "10", dir = managedDir): InstallIdentity => ({ dir, ino, birthtimeNs });
+
+  beforeEach(async () => {
+    folder = await mkdtemp(path.join(os.tmpdir(), "aks-marker-"));
+    markerFile = path.join(folder, "install.json");
+  });
+  afterEach(async () => {
+    await rm(folder, { recursive: true, force: true });
+  });
+
+  const marker = async (): Promise<unknown> => JSON.parse(await readFile(markerFile, "utf8"));
+  const deps = (
+    current: InstallIdentity | undefined,
+    overrides: Partial<ReinstallCheckDeps> = {},
+  ): ReinstallCheckDeps => ({
+    markerFile,
+    managedDir,
+    identity: vi.fn(async () => current),
+    wipe: vi.fn(async () => undefined),
+    log: vi.fn(),
+    ...overrides,
+  });
+
+  it("records the identity when there is no marker, and wipes nothing", async () => {
+    const d = deps(identity("1"));
+    await expect(checkReinstall(d)).resolves.toBe("recorded");
+    expect(d.wipe).not.toHaveBeenCalled();
+    expect(await marker()).toEqual(identity("1"));
+  });
+
+  it("wipes nothing for the same identity", async () => {
+    await writeFile(markerFile, JSON.stringify(identity("1")));
+    const d = deps(identity("1"));
+    await expect(checkReinstall(d)).resolves.toBe("recorded");
+    expect(d.wipe).not.toHaveBeenCalled();
+  });
+
+  it("wipes when the directory was created again, then records the new identity", async () => {
+    await writeFile(markerFile, JSON.stringify(identity("1")));
+    const d = deps(identity("2"));
+    await expect(checkReinstall(d)).resolves.toBe("wiped");
+    expect(d.wipe).toHaveBeenCalledTimes(1);
+    expect(await marker()).toEqual(identity("2"));
+  });
+
+  it("wipes on a different creation time when the inode is unknown", async () => {
+    await writeFile(markerFile, JSON.stringify(identity("0", "10")));
+    const d = deps(identity("0", "20"));
+    await expect(checkReinstall(d)).resolves.toBe("wiped");
+  });
+
+  it("wipes nothing when neither field is known", async () => {
+    await writeFile(markerFile, JSON.stringify(identity("0", "0")));
+    const d = deps(identity("0", "0"));
+    await expect(checkReinstall(d)).resolves.toBe("recorded");
+    expect(d.wipe).not.toHaveBeenCalled();
+  });
+
+  it("wipes nothing for a marker of another directory, and records the current one", async () => {
+    await writeFile(markerFile, JSON.stringify(identity("1", "10", path.resolve("elsewhere"))));
+    const d = deps(identity("2"));
+    await expect(checkReinstall(d)).resolves.toBe("recorded");
+    expect(d.wipe).not.toHaveBeenCalled();
+    expect(await marker()).toEqual(identity("2"));
+  });
+
+  it("wipes nothing for a marker that is not JSON", async () => {
+    await writeFile(markerFile, "{not json");
+    const d = deps(identity("2"));
+    await expect(checkReinstall(d)).resolves.toBe("recorded");
+    expect(d.wipe).not.toHaveBeenCalled();
+  });
+
+  it("never rejects when the wipe does, and still records the identity", async () => {
+    await writeFile(markerFile, JSON.stringify(identity("1")));
+    const d = deps(identity("2"), { wipe: vi.fn(async () => Promise.reject(new Error("boom"))) });
+    await expect(checkReinstall(d)).resolves.toBe("wiped");
+    expect(await marker()).toEqual(identity("2"));
+  });
+
+  it("removes the marker of a folder install", async () => {
+    await writeFile(markerFile, JSON.stringify(identity("1")));
+    const d = deps(identity("2"), { managedDir: undefined });
+    await expect(checkReinstall(d)).resolves.toBe("cleared");
+    expect(d.wipe).not.toHaveBeenCalled();
+    expect(existsSync(markerFile)).toBe(false);
+  });
+
+  it("does nothing when the identity cannot be read", async () => {
+    await writeFile(markerFile, JSON.stringify(identity("1")));
+    const d = deps(undefined);
+    await expect(checkReinstall(d)).resolves.toBe("unknown");
+    expect(d.wipe).not.toHaveBeenCalled();
+    expect(await marker()).toEqual(identity("1"));
+  });
+
+  it("logs a fixed warning when the marker cannot be written", async () => {
+    const d = deps(identity("1"), { markerFile: path.join(folder, "missing", "install.json") });
+    await expect(checkReinstall(d)).resolves.toBe("recorded");
+    expect(vi.mocked(d.log).mock.calls).toEqual([["[AKS-CONNECTOR]: could not record the install marker"]]);
   });
 });
