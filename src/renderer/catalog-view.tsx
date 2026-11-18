@@ -10,8 +10,11 @@ import type { AksStore } from "../common/store";
 
 const { Button } = Renderer.Component;
 
-/** The part of `AksStore` the block reads and writes; mobx tracks the reads, so the block follows refreshes. */
-type CatalogViewStore = Pick<AksStore, "clusters" | "clusterInfo" | "overrides" | "catalogView" | "setCatalogView">;
+/**
+ * The part of `AksStore` the block reads; mobx tracks the reads, so the block follows refreshes. It never writes the
+ * store: the host syncs the whole model, so a renderer write could roll back newer data in main.
+ */
+type CatalogViewStore = Pick<AksStore, "clusters" | "clusterInfo" | "overrides" | "catalogView">;
 
 /** The host's catalog entities, by ID; an entity of a stored cluster may not exist yet, or any more. */
 interface CatalogEntities {
@@ -80,20 +83,23 @@ function ClusterRow({
 
 /**
  * The Azure block above Catalog → Clusters: tenant → subscription → cluster, compact or detailed, collapsible. The view
- * is kept in the store, so it survives a restart. Dependencies come in as props, so tests need no host.
+ * is kept in the store, so it survives a restart: `setView` asks main to save it, and the block follows the store once
+ * main's model arrives. Dependencies come in as props, so tests need no host.
  */
 export const AzureCatalogView = observer(function AzureCatalogView({
   store,
   entities,
   navigate,
+  setView,
 }: {
   store: CatalogViewStore;
   entities: CatalogEntities;
   navigate: (path: string) => void;
+  setView: (next: CatalogView) => void;
 }) {
   const tree = buildCatalogTree(store.clusters, store.clusterInfo);
   const view = store.catalogView;
-  const setView = (patch: Partial<CatalogView>) => store.setCatalogView({ ...view, ...patch });
+  const change = (patch: Partial<CatalogView>) => setView({ ...view, ...patch });
 
   if (tree.length === 0) {
     return (
@@ -110,12 +116,9 @@ export const AzureCatalogView = observer(function AzureCatalogView({
         <strong>Azure</strong>
         <Button
           label={detailed ? "Compact" : "Detailed"}
-          onClick={() => setView({ mode: detailed ? "compact" : "detailed" })}
+          onClick={() => change({ mode: detailed ? "compact" : "detailed" })}
         />
-        <Button
-          label={view.collapsed ? "Expand" : "Collapse"}
-          onClick={() => setView({ collapsed: !view.collapsed })}
-        />
+        <Button label={view.collapsed ? "Expand" : "Collapse"} onClick={() => change({ collapsed: !view.collapsed })} />
       </div>
       {!view.collapsed && (
         <ul style={treeListStyle}>

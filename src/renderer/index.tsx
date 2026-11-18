@@ -70,6 +70,13 @@ export default class AksRenderer extends Renderer.LensExtension {
                 store={store}
                 entities={Renderer.Catalog.catalogEntities}
                 navigate={(path) => Renderer.Navigation.navigate(path)}
+                setView={(next) =>
+                  void client.invoke(IPC.setCatalogView, next).then((result) => {
+                    // A lost toggle is not worth a notification.
+                    if (!result.ok)
+                      Common.logger.warn(`[AKS-CONNECTOR]: could not save the catalog view: ${result.error}`);
+                  })
+                }
               />
             </ErrorBoundary>
           ),

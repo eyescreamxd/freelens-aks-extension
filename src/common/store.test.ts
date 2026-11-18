@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { toAksCluster } from "../main/arm-client";
 import { type AksCluster, AZURE_CLI_CLIENT_ID } from "./model";
 import { AksStore } from "./store";
+import { parseCatalogView } from "./store-shape";
 
 const KEY = "a".repeat(64);
 const OTHER = "b".repeat(64);
@@ -264,6 +265,23 @@ describe("AksStore catalog view", () => {
     ["a collapsed flag that is not a boolean", { mode: "detailed", collapsed: "yes" }],
   ])("replaces an invalid catalogView (%s) with the default", (_name, catalogView) => {
     expect(loaded({ catalogView }).catalogView).toEqual({ mode: "compact", collapsed: false });
+  });
+
+  it.each([
+    ["an unknown mode", { mode: "wide" }],
+    ["null", null],
+    ["a string", "detailed"],
+    ["a collapsed flag that is not a boolean", { mode: "detailed", collapsed: "yes" }],
+    ["no collapsed flag", { mode: "detailed" }],
+  ])("parseCatalogView gives undefined for %s", (_name, value) => {
+    expect(parseCatalogView(value)).toBeUndefined();
+  });
+
+  it("parseCatalogView keeps only mode and collapsed", () => {
+    expect(parseCatalogView({ mode: "detailed", collapsed: true, extra: 1 })).toEqual({
+      mode: "detailed",
+      collapsed: true,
+    });
   });
 
   it("setCatalogView stores the view", () => {

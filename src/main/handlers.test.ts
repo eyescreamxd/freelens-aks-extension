@@ -73,6 +73,7 @@ function setup(over: { signOut?: { last: boolean } } = {}) {
       if (o === undefined) delete store.overrides[key];
       else store.overrides[key] = o;
     }),
+    setCatalogView: vi.fn(),
   };
   const deps = {
     controller: {
@@ -372,6 +373,37 @@ describe("createHandlers", () => {
   });
 });
 
+describe("setCatalogView", () => {
+  it("stores a valid view without touching the controller or ARM", async () => {
+    const { handlers, deps, store, calls } = setup();
+    await expect(handlers.setCatalogView({ mode: "detailed", collapsed: true })).resolves.toEqual({
+      ok: true,
+      value: undefined,
+    });
+    expect(store.setCatalogView).toHaveBeenCalledWith({ mode: "detailed", collapsed: true });
+    expect(deps.controller.applyAll).not.toHaveBeenCalled();
+    expect(calls).not.toContain("exclusive");
+  });
+
+  it("keeps only the known fields", async () => {
+    const { handlers, store } = setup();
+    await handlers.setCatalogView({ mode: "compact", collapsed: false, junk: "x" });
+    expect(store.setCatalogView).toHaveBeenCalledWith({ mode: "compact", collapsed: false });
+  });
+
+  it.each([
+    ["a wrong mode", { mode: "wide", collapsed: false }],
+    ["no collapsed flag", { mode: "detailed" }],
+    ["a string", "detailed"],
+    ["null", null],
+    ["undefined", undefined],
+  ])("refuses %s and writes nothing", async (_name, view) => {
+    const { handlers, store } = setup();
+    await expect(handlers.setCatalogView(view)).resolves.toEqual({ ok: false, error: "Invalid catalog view" });
+    expect(store.setCatalogView).not.toHaveBeenCalled();
+  });
+});
+
 describe("createUnavailableHandlers", () => {
   it("answers status and refuses everything else", async () => {
     const status = { ...STATUS, storage: "unavailable" as const };
@@ -385,6 +417,23 @@ describe("createUnavailableHandlers", () => {
     await expect(handlers.refreshCluster("k")).resolves.toEqual(refused);
     await expect(handlers.resetAdmin("k")).resolves.toEqual(refused);
     await expect(handlers.setOverrides("k", {})).resolves.toEqual(refused);
+    await expect(handlers.setCatalogView({ mode: "detailed", collapsed: false })).resolves.toEqual(refused);
+  });
+
+  it("stores a valid catalog view when given the store, and refuses an invalid one", async () => {
+    const store = { setCatalogView: vi.fn() };
+    const handlers = createUnavailableHandlers(() => STATUS, undefined, store);
+    await expect(handlers.setCatalogView({ mode: "detailed", collapsed: true })).resolves.toEqual({
+      ok: true,
+      value: undefined,
+    });
+    expect(store.setCatalogView).toHaveBeenCalledWith({ mode: "detailed", collapsed: true });
+    await expect(handlers.setCatalogView({ mode: "wide" })).resolves.toEqual({
+      ok: false,
+      error: "Invalid catalog view",
+    });
+    expect(store.setCatalogView).toHaveBeenCalledTimes(1);
+    await expect(handlers.addAccount()).resolves.toEqual({ ok: false, error: "Secure storage is unavailable" });
   });
 });
 
@@ -401,6 +450,7 @@ describe("bindHandlers", () => {
         "refreshCluster",
         "resetAdmin",
         "setOverrides",
+        "setCatalogView",
       ].map((name) => [name, vi.fn(async (...args: unknown[]) => ({ name, args }))]),
     ) as unknown as AksHandlers;
     bindHandlers((channel, handler) => bound.set(channel, handler), handlers);
@@ -413,6 +463,10 @@ describe("bindHandlers", () => {
     await expect(bound.get(IPC.setOverrides)?.({}, "k", { mode: "admin" })).resolves.toEqual({
       name: "setOverrides",
       args: ["k", { mode: "admin" }],
+    });
+    await expect(bound.get(IPC.setCatalogView)?.({}, { mode: "compact", collapsed: true })).resolves.toEqual({
+      name: "setCatalogView",
+      args: [{ mode: "compact", collapsed: true }],
     });
     await expect(bound.get(IPC.signOut)?.({}, "a")).resolves.toEqual({ name: "signOut", args: ["a"] });
     await expect(bound.get(IPC.status)?.({}, "ignored")).resolves.toEqual({ name: "status", args: [] });
@@ -440,6 +494,7 @@ describe("last sign-out against a refresh in flight", () => {
         },
         setLastRefresh: () => undefined,
         setOverrides: () => undefined,
+        setCatalogView: () => undefined,
       };
       const writer = new KubeconfigWriter(dir);
       let nonce = "n".repeat(64);

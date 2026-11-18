@@ -4,7 +4,7 @@
 
 **Goal:** колонки Tenant/Subscription/Resource group и блок «Azure» с деревом тенант → подписка → кластер (компактно/подробно, сворачивание) в Catalog → Clusters.
 
-**Architecture:** чистая функция группировки в `src/common`, новое поле вида в `AksStore` (синхронизируется хостом), регистрация `additionalCategoryColumns` и `customCategoryViews` в renderer-расширении; компонент читает renderer-копию `AksStore` и сущности каталога.
+**Architecture:** чистая функция группировки в `src/common`, новое поле вида в `AksStore` (пишет только main по запросу `aks:set-catalog-view`, в renderer приходит синхронизацией хоста), регистрация `additionalCategoryColumns` и `customCategoryViews` в renderer-расширении; компонент только читает renderer-копию `AksStore` и сущности каталога.
 
 **Tech Stack:** TypeScript, React 19, mobx 7 (`observer`), vitest + Testing Library, `@freelensapp/extensions` 2.0.0.
 
@@ -14,7 +14,7 @@
 
 - Регистрации — для категории `kind: "KubernetesCluster"`, `group: "entity.k8slens.dev"`.
 - Только сущности с `metadata.source === "azure-aks"` получают значения колонок; остальным — `""` (и в `sortCallback`, и в `searchFilter`).
-- Новых IPC-каналов нет; данные — renderer `AksStore` (`clusters`, `clusterInfo`, `overrides`) и сущности каталога.
+- Единственный новый IPC-канал — `aks:set-catalog-view` (renderer просит main сохранить вид); данные — renderer `AksStore` (`clusters`, `clusterInfo`, `overrides`, `accountOrder`, `catalogView`), который renderer только читает, и сущности каталога.
 - Поле вида в `AksStore`: `catalogView: { mode: "compact" | "detailed"; collapsed: boolean }`, по умолчанию `{ mode: "compact", collapsed: false }`; неверное значение в файле → значение по умолчанию; `toJSON` отдаёт простой объект (`toJS`), как остальные поля.
 - Блок рендерится только в корневом окне (`isRootFrame()` из `src/renderer/frame.ts`).
 - Стили: как в `src/renderer/ui.tsx` — inline `CSSProperties` с `var(--…)` темы хоста, без своей таблицы стилей, Tailwind и CSS Modules.
@@ -76,8 +76,8 @@
 - Modify: `src/renderer/index.tsx` (`this.customCategoryViews = [{ kind, group, priority: 10, components: { View } }]` только при `isRootFrame()`); стили — общие константы в `src/renderer/ui.tsx`.
 
 **Interfaces:**
-- Consumes: `buildCatalogTree`, `AksStore#catalogView/setCatalogView`, сущности каталога `Renderer.Catalog.catalogEntities` (статус `entity.status.phase`), навигация `Renderer.Navigation.navigate(\`/cluster/${key}\`)`.
-- Produces: `export const AzureCatalogView: React.ComponentType<{ store: …; entities: { getById(id: string): { status: { phase: string } } | undefined }; navigate: (path: string) => void }>` — зависимости передаются пропсами, чтобы тесты не трогали хост; `index.tsx` подставляет реальные.
+- Consumes: `buildCatalogTree`, `AksStore#catalogView` (чтение), `IPC.setCatalogView` (запись через main), сущности каталога `Renderer.Catalog.catalogEntities` (статус `entity.status.phase`), навигация `Renderer.Navigation.navigate(\`/cluster/${key}\`)`.
+- Produces: `export const AzureCatalogView: React.ComponentType<{ store: …; entities: { getById(id: string): { status: { phase: string } } | undefined }; navigate: (path: string) => void; setView: (next: CatalogView) => void }>` — зависимости передаются пропсами, чтобы тесты не трогали хост; `index.tsx` подставляет реальные.
 
 - [ ] **Step 1: тесты (Testing Library):**
   - `shows a sign-in hint when there are no clusters`;

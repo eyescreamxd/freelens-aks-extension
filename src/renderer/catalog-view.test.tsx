@@ -45,9 +45,11 @@ function setup(
     getById: (id: string) => (Object.hasOwn(phases, id) ? { status: { phase: phases[id] } } : undefined),
   };
   const navigate = vi.fn();
-  const setCatalogView = vi.spyOn(store, "setCatalogView");
-  render(<AzureCatalogView store={store} entities={entities} navigate={navigate} />);
-  return { store, navigate, setCatalogView };
+  const setView = vi.fn();
+  // The renderer never writes the store: main does, and the host syncs it back.
+  const storeWrite = vi.spyOn(store, "setCatalogView");
+  render(<AzureCatalogView store={store} entities={entities} navigate={navigate} setView={setView} />);
+  return { store, navigate, setView, storeWrite };
 }
 
 const row = (name: string) => within(screen.getByRole("listitem", { name }));
@@ -98,24 +100,27 @@ describe("AzureCatalogView", () => {
     expect(row("alpha").getByText("admin")).toBeTruthy();
   });
 
-  it("toggle switches the mode and stores it", () => {
-    const { setCatalogView, store } = setup([cluster(K1)]);
+  it("toggle asks to store the mode and follows the store once main has saved it", () => {
+    const { setView, storeWrite, store } = setup([cluster(K1)]);
     fireEvent.click(screen.getByRole("button", { name: "Detailed" }));
-    expect(setCatalogView).toHaveBeenCalledWith({ mode: "detailed", collapsed: false });
-    expect(store.catalogView).toEqual({ mode: "detailed", collapsed: false });
+    expect(setView).toHaveBeenCalledWith({ mode: "detailed", collapsed: false });
+    expect(storeWrite).not.toHaveBeenCalled();
+    expect(screen.queryByText("1.30.4")).toBeNull();
+    act(() => store.setCatalogView({ mode: "detailed", collapsed: false }));
     expect(row("alpha").getByText("1.30.4")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Compact" }));
-    expect(setCatalogView).toHaveBeenLastCalledWith({ mode: "compact", collapsed: false });
+    expect(setView).toHaveBeenLastCalledWith({ mode: "compact", collapsed: false });
   });
 
-  it("collapse hides the tree and is stored", () => {
-    const { setCatalogView } = setup([cluster(K1)]);
+  it("collapse asks to store the collapsed view and hides the tree once saved", () => {
+    const { setView, storeWrite, store } = setup([cluster(K1)]);
     fireEvent.click(screen.getByRole("button", { name: "Collapse" }));
-    expect(setCatalogView).toHaveBeenCalledWith({ mode: "compact", collapsed: true });
+    expect(setView).toHaveBeenCalledWith({ mode: "compact", collapsed: true });
+    expect(storeWrite).not.toHaveBeenCalled();
+    act(() => store.setCatalogView({ mode: "compact", collapsed: true }));
     expect(screen.queryByText("alpha")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Expand" }));
-    expect(setCatalogView).toHaveBeenLastCalledWith({ mode: "compact", collapsed: false });
-    expect(screen.getByText("alpha")).toBeTruthy();
+    expect(setView).toHaveBeenLastCalledWith({ mode: "compact", collapsed: false });
   });
 
   it("starts collapsed when the stored view is collapsed", () => {

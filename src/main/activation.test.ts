@@ -35,8 +35,13 @@ describe("guardActivation", () => {
       error: "The AKS connector could not start: Could not decrypt a credential",
     });
     expect(h.broadcast).toHaveBeenCalledWith(status.value);
+    // Without a loaded store, the catalog view is refused too.
+    await expect(h.bound.get(IPC.setCatalogView)?.({}, { mode: "detailed", collapsed: false })).resolves.toEqual({
+      ok: false,
+      error: "The AKS connector could not start: Could not decrypt a credential",
+    });
     expect(h.log).toHaveBeenCalled();
-    expect(h.bound.size).toBe(8);
+    expect(h.bound.size).toBe(9);
   });
 
   it("does not bind twice when setup throws after binding", async () => {
@@ -53,7 +58,7 @@ describe("guardActivation", () => {
       bind(createUnavailableHandlers(() => status));
       throw new Error("late");
     });
-    expect(h.handle).toHaveBeenCalledTimes(8);
+    expect(h.handle).toHaveBeenCalledTimes(9);
     expect(h.broadcast).not.toHaveBeenCalled();
     expect(h.log).toHaveBeenCalledWith(expect.stringContaining("late"));
   });

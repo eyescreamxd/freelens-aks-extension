@@ -132,6 +132,7 @@ export class AksStore extends Common.Store.ExtensionStore<AksStoreModel> {
     this.endpointId = id;
   }
 
+  /** Main only, on the renderer's request: a renderer write would sync its whole, possibly stale, model back to main. */
   @action setCatalogView(next: CatalogView): void {
     this.catalogView = next;
   }

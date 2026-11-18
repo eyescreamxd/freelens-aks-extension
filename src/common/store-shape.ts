@@ -21,12 +21,17 @@ export function toEndpointId(value: unknown): string | undefined {
 
 const VIEW_MODES: readonly CatalogView["mode"][] = ["compact", "detailed"];
 
-/** The stored view of the catalog's Azure block, or the default when any part of it is not valid. */
-export function toCatalogView(value: unknown): CatalogView {
+/** A view of the catalog's Azure block with only its known fields, or undefined when any part of it is not valid. */
+export function parseCatalogView(value: unknown): CatalogView | undefined {
   if (!isRecord(value) || !VIEW_MODES.includes(value.mode as CatalogView["mode"]) || !isBoolean(value.collapsed)) {
-    return { ...DEFAULT_CATALOG_VIEW };
+    return undefined;
   }
   return { mode: value.mode as CatalogView["mode"], collapsed: value.collapsed };
+}
+
+/** The stored view of the catalog's Azure block, or the default when any part of it is not valid. */
+export function toCatalogView(value: unknown): CatalogView {
+  return parseCatalogView(value) ?? { ...DEFAULT_CATALOG_VIEW };
 }
 
 export function toStringList(value: unknown): string[] {
