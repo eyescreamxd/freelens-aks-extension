@@ -23,6 +23,18 @@ import { createMsalNetworkClient, hostFetch } from "./http";
 import { KubeconfigWriter } from "./kubeconfig";
 import { SecretStore } from "./secret-store";
 import { installHelper, removeObsoleteHelpers, selfTestCommand } from "./self-test";
+import {
+  activationEpoch,
+  installPresence,
+  managedInstallDirectory,
+  nextActivationEpoch,
+  once,
+  UNINSTALL_CHECK_MS,
+  UNINSTALL_WINDOW_MS,
+  unrefSleep,
+  watchForUninstall,
+  wipeExtensionData,
+} from "./uninstall";
 
 import type { CredentialsLike } from "./secret-store";
 
@@ -83,8 +95,23 @@ export default class AksMain extends Main.LensExtension {
   private disposeStatus: (() => void) | undefined;
   private activation: Promise<void> | undefined;
   private services: StoppableServices | undefined;
+  /** What an uninstall wipes, kept past deactivation: the extension's folder and the last activation's secrets. */
+  private folder: string | undefined;
+  private secrets: SecretStore | undefined;
+  private readonly wipeOnce = once(async () => {
+    await wipeExtensionData({
+      folder: this.folder,
+      secrets: this.secrets,
+      store: { wipe: () => AksStore.getInstanceOrCreate<AksStore>().wipe(this) },
+      log: (message) => Common.logger.warn(message),
+    });
+    Common.logger.info(
+      "[AKS-CONNECTOR]: the extension was uninstalled; its accounts, secrets and clusters were removed",
+    );
+  });
 
   onActivate(): Promise<void> {
+    nextActivationEpoch();
     this.active = true;
     const id = ++this.activations;
     const run = this.activateServices(() => this.active && this.activations === id);
@@ -112,6 +139,7 @@ export default class AksMain extends Main.LensExtension {
       },
       async (bind) => {
         const folder = await this.getExtensionFileFolder();
+        this.folder = folder;
         const store = AksStore.getInstanceOrCreate<AksStore>();
         store.loadExtension(this);
         let controllerRef: AksController | undefined;
@@ -134,6 +162,7 @@ export default class AksMain extends Main.LensExtension {
         });
         source = resolvedCredentials.source;
         const secrets = new SecretStore(resolvedCredentials.credentials);
+        this.secrets = secrets;
         const helperPath = path.join(folder, "bin", HELPER_FILE);
         // The command every kubeconfig's exec runs, and the one the helper self-test runs.
         const execCommand = execCommandFor({
@@ -362,6 +391,26 @@ export default class AksMain extends Main.LensExtension {
     if (this.catalogAdded) this.removeCatalogSource(CATALOG_SOURCE);
     this.catalogAdded = false;
     // The host removes the IPC handlers with its disposers right after this. Kubeconfig files stay, so connected
-    // clusters survive a reload.
+    // clusters survive a reload; only an uninstall removes them.
+    this.watchForUninstall();
+  }
+
+  /**
+   * Not awaited: checks for a while whether this deactivation was an uninstall, and if so wipes what the extension
+   * created. Nothing to check for an install registered in place, which an uninstall does not delete.
+   */
+  private watchForUninstall(): void {
+    const dir = managedInstallDirectory(import.meta.dirname);
+    if (dir === undefined) return;
+    const epoch = activationEpoch();
+    void watchForUninstall({
+      installed: installPresence(dir),
+      current: () => activationEpoch() === epoch,
+      wipe: this.wipeOnce,
+      now: Date.now,
+      sleep: unrefSleep,
+      intervalMs: UNINSTALL_CHECK_MS,
+      windowMs: UNINSTALL_WINDOW_MS,
+    });
   }
 }

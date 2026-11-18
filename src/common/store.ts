@@ -128,4 +128,22 @@ export class AksStore extends Common.Store.ExtensionStore<AksStoreModel> {
   @action setLastRefresh(iso: string | undefined): void {
     this.lastRefresh = iso;
   }
+
+  /** Every persisted field back to its default, as on a first start. */
+  @action private resetToDefaults(): void {
+    this.fromStore({});
+  }
+
+  /**
+   * Resets the store file after an uninstall. The host stops writing the store when it deactivates the extension, so
+   * the sync is started again (which reads the file), the fields reset (which writes them) and the sync stopped.
+   */
+  wipe(extension: Parameters<AksStore["loadExtension"]>[0]): void {
+    this.loadExtension(extension);
+    try {
+      this.resetToDefaults();
+    } finally {
+      this.persistentStorage?.stopSyncing();
+    }
+  }
 }
