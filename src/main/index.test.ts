@@ -38,7 +38,11 @@ vi.mock("./uninstall", async (importOriginal) => ({
 }));
 
 // A helper install the test can hold up, to keep an activation running past its binding.
-const helper = vi.hoisted(() => ({ hold: undefined as Promise<void> | undefined }));
+const helper = vi.hoisted(() => ({
+  hold: undefined as Promise<void> | undefined,
+  /** Holds the self-test, which runs after the helper was copied. */
+  holdSelfTest: undefined as Promise<void> | undefined,
+}));
 vi.mock("./self-test", async (importOriginal) => {
   const original = await importOriginal<typeof import("./self-test")>();
   return {
@@ -46,6 +50,10 @@ vi.mock("./self-test", async (importOriginal) => {
     installHelper: async (src: string, dest: string) => {
       await helper.hold;
       return original.installHelper(src, dest);
+    },
+    selfTestCommand: async (...args: Parameters<typeof original.selfTestCommand>) => {
+      await helper.holdSelfTest;
+      return original.selfTestCommand(...args);
     },
   };
 });
@@ -368,6 +376,33 @@ describe("AksMain reinstalled while it runs", () => {
     settleAvailable(false);
     await activation;
     expect(statusHandler()?.owner).toBe(current);
+  });
+
+  it("broadcasts nothing from an activation stopped while it checked its helper", async () => {
+    const broadcasts = (globalThis as Record<symbol, unknown>)[Symbol.for("aks-test.ipcBroadcasts")] as Array<{
+      owner: unknown;
+    }>;
+    let release: () => void = () => undefined;
+    helper.holdSelfTest = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    try {
+      await writeFile(path.join(where.bundle, "helper.mjs"), "export {};");
+      const ext = newExtension();
+      creds.settle = undefined;
+      const activation = ext.onActivate();
+      await vi.waitFor(() => expect(creds.settle).toBeTypeOf("function"));
+      settleAvailable(false);
+      await vi.waitFor(() => expect(ipcHandlers.size).toBe(8));
+      await settled(20);
+      const deactivation = ext.onDeactivate();
+      const before = broadcasts.filter((b) => b.owner === ext).length;
+      release();
+      await Promise.all([activation, deactivation]);
+      expect(broadcasts.filter((b) => b.owner === ext).length).toBe(before);
+    } finally {
+      helper.holdSelfTest = undefined;
+    }
   });
 
   it("does not start a build whose files were replaced, and the new build then starts", async () => {

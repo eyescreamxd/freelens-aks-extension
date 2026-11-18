@@ -282,8 +282,10 @@ export default class AksMain extends Main.LensExtension {
             signingIn: false,
           };
           await bind(createUnavailableHandlers(() => status));
+          // A stopped activation copies no helper and reports nothing: the next instance owns both.
+          if (!alive()) return;
           status.helper = await prepareHelper(helperPath, execCommand);
-          ipc.broadcast(IPC.statusChanged, status);
+          if (alive()) ipc.broadcast(IPC.statusChanged, status);
           return;
         }
 
@@ -381,6 +383,7 @@ export default class AksMain extends Main.LensExtension {
         this.services = { controller, broker, catalog, secrets };
         this.disposeStatus = controller.onChange((status) => ipc.broadcast(IPC.statusChanged, status));
 
+        if (!alive()) return;
         controller.update({ helper: await prepareHelper(helperPath, execCommand) });
 
         let reassigned = false;

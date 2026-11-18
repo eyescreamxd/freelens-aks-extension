@@ -185,6 +185,13 @@ const ipcHandlers = ((globalThis as Record<symbol, unknown>)[Symbol.for("aks-tes
   { owner: unknown; handler: unknown }
 >;
 
+/** Every `Main.Ipc` broadcast, with the extension that sent it; shared with the tests through `globalThis`. */
+const ipcBroadcasts = ((globalThis as Record<symbol, unknown>)[Symbol.for("aks-test.ipcBroadcasts")] ??= []) as Array<{
+  owner: unknown;
+  channel: string;
+  args: unknown[];
+}>;
+
 export const Main = {
   LensExtension: MainLensExtension,
   // One instance per extension. `handle` registers as the host does, under `extensions@<sha256(id)>:<channel>`, and
@@ -200,7 +207,9 @@ export const Main = {
           if (ipcHandlers.has(name)) throw new Error(`Attempted to register a second handler for '${name}'`);
           ipcHandlers.set(name, { owner: extension, handler });
         }),
-        broadcast: vi.fn(),
+        broadcast: vi.fn((channel: string, ...args: unknown[]) => {
+          ipcBroadcasts.push({ owner: extension, channel, args });
+        }),
       };
     }
   },
