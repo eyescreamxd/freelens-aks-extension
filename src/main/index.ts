@@ -20,6 +20,7 @@ import { execCommandFor } from "./exec-command";
 import { createHandlers, createUnavailableHandlers } from "./handlers";
 import { HelperServer, prepareEndpointDir } from "./helper-server";
 import { createMsalNetworkClient, hostFetch } from "./http";
+import { bundleDir } from "./install-paths";
 import { KubeconfigWriter } from "./kubeconfig";
 import { SecretStore } from "./secret-store";
 import { installHelper, removeObsoleteHelpers, selfTestCommand } from "./self-test";
@@ -79,7 +80,7 @@ async function prepareHelper(
   execCommand: { command: string } | { error: string },
 ): Promise<AksStatus["helper"]> {
   try {
-    await installHelper(path.join(import.meta.dirname, HELPER_FILE), helperPath);
+    await installHelper(path.join(bundleDir(), HELPER_FILE), helperPath);
     // Best effort: a leftover file is harmless, so its removal must not fail the helper.
     await removeObsoleteHelpers(path.dirname(helperPath), HELPER_FILE).catch(() => undefined);
     return (await selfTestCommand(execCommand, helperPath)) ? "ok" : "failed";
@@ -368,6 +369,8 @@ export default class AksMain extends Main.LensExtension {
   }
 
   async onDeactivate(): Promise<void> {
+    // Read before the drain: an activation that starts meanwhile (a reinstall) must end the uninstall check.
+    const epoch = activationEpoch();
     this.active = false;
     this.disposeStatus?.();
     this.disposeStatus = undefined;
@@ -386,7 +389,7 @@ export default class AksMain extends Main.LensExtension {
     this.catalogAdded = false;
     // The host removes the IPC handlers with its disposers right after this. Kubeconfig files stay, so connected
     // clusters survive a reload; only an uninstall removes them.
-    this.watchForUninstall();
+    this.watchForUninstall(epoch);
   }
 
   /** `<userData>/extension-store/<storeName>/aks-connector-store.json`, where the host keeps the store (2.0.0). */
@@ -414,10 +417,9 @@ export default class AksMain extends Main.LensExtension {
    * Not awaited: checks for a while whether this deactivation was an uninstall, and if so wipes what the extension
    * created. Nothing to check for an install registered in place, which an uninstall does not delete.
    */
-  private watchForUninstall(): void {
-    const dir = managedInstallDirectory(import.meta.dirname, path.join(app.getPath("userData"), "extensions"));
+  private watchForUninstall(epoch: number): void {
+    const dir = managedInstallDirectory(bundleDir(), path.join(app.getPath("userData"), "extensions"));
     if (dir === undefined) return;
-    const epoch = activationEpoch();
     void watchForUninstall({
       installed: installPresence(dir),
       current: () => activationEpoch() === epoch,

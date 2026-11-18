@@ -155,3 +155,35 @@ export const Common = {
     ExtensionStore,
   },
 };
+
+// The main-process extension: the folder `getExtensionFileFolder()` returns is
+// what the test passes to the constructor, in place of the host's installed
+// extension. The catalog source calls are spies.
+class MainLensExtension {
+  readonly storeName = "freelens-aks-extension";
+  addCatalogSource = vi.fn();
+  removeCatalogSource = vi.fn();
+  readonly #folder: string;
+
+  constructor(installed: { folder: string }) {
+    this.#folder = installed.folder;
+  }
+
+  async getExtensionFileFolder() {
+    return this.#folder;
+  }
+}
+
+export const Main = {
+  LensExtension: MainLensExtension,
+  // One instance per extension; the handlers it registers are spies.
+  Ipc: class Ipc {
+    static createInstance() {
+      return { handle: vi.fn(), broadcast: vi.fn() };
+    }
+  },
+  Util: {},
+  Catalog: {
+    getClusterById: (_id: string): unknown => undefined,
+  },
+};
