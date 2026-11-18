@@ -14,13 +14,34 @@ import {
 } from "./uninstall";
 
 describe("managedInstallDirectory", () => {
-  it("is the extension's directory under the managed root for a `<version>-<digest8>` build", () => {
-    const managed = path.resolve("user-data", "extensions", "freelens-aks-extension");
-    expect(managedInstallDirectory(path.join(managed, "0.1.0-0-0123abcd", "dist"))).toBe(managed);
+  const root = path.resolve("user-data", "extensions");
+
+  it("is `<root>/<name>` for a `<root>/<name>/<version>-<digest8>` build", () => {
+    expect(managedInstallDirectory(path.join(root, "name", "1.0.0-0123abcd", "dist"), root)).toBe(
+      path.join(root, "name"),
+    );
   });
 
-  it("is undefined for a directory registered in place", () => {
-    expect(managedInstallDirectory(path.resolve("src", "freelens-aks-extension", "dist"))).toBeUndefined();
+  it("is undefined for a folder install outside the root, even one named like a build", () => {
+    const home = path.resolve("home", "u");
+    expect(
+      managedInstallDirectory(
+        path.join(home, "src", "aks-1a2b3c4d", "dist"),
+        path.join(home, ".config", "Freelens", "extensions"),
+      ),
+    ).toBeUndefined();
+  });
+
+  it("is undefined under the root without a build segment", () => {
+    expect(managedInstallDirectory(path.join(root, "name", "dist"), root)).toBeUndefined();
+  });
+
+  it("is undefined for a build one level too deep", () => {
+    expect(managedInstallDirectory(path.join(root, "name", "x", "1.0.0-0123abcd", "dist"), root)).toBeUndefined();
+  });
+
+  it("is undefined under a sibling of the root", () => {
+    expect(managedInstallDirectory(path.join(`${root}-old`, "name", "1.0.0-0123abcd", "dist"), root)).toBeUndefined();
   });
 });
 

@@ -18,12 +18,16 @@ const BUILD_DIRECTORY = /^.+-[0-9a-f]{8}$/;
 /**
  * The `<extensionsRoot>/<name>` directory an uninstall deletes, from the directory of the main bundle
  * (`<package>/dist`). An upgrade deletes only the superseded `<version>-<digest8>` build below it, so the check is
- * on this directory, not on the build. Undefined for an install registered in place, which an uninstall only forgets.
+ * on this directory, not on the build. Undefined for an install registered in place, which an uninstall only forgets:
+ * as for the host, a managed install is exactly `<extensionsRoot>/<name>/<version>-<digest8>`, compared with
+ * `path.relative` so that case and separators on Windows do not matter.
  */
-export function managedInstallDirectory(bundleDir: string): string | undefined {
-  const packageRoot = path.resolve(bundleDir, "..");
-  if (!BUILD_DIRECTORY.test(path.basename(packageRoot))) return undefined;
-  return path.dirname(packageRoot);
+export function managedInstallDirectory(bundleDir: string, extensionsRoot: string): string | undefined {
+  const relative = path.relative(extensionsRoot, path.resolve(bundleDir, ".."));
+  if (relative === "" || relative.startsWith("..") || path.isAbsolute(relative)) return undefined;
+  const segments = relative.split(/[\\/]/);
+  if (segments.length !== 2 || !BUILD_DIRECTORY.test(segments[1])) return undefined;
+  return path.join(extensionsRoot, segments[0]);
 }
 
 /** Whether `dir` still exists. Only a missing directory counts as gone; any other failure counts as present. */

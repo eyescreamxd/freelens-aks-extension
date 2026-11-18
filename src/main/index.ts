@@ -3,7 +3,7 @@ import { statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Common, Main } from "@freelensapp/extensions";
-import { safeStorage, shell } from "electron";
+import { app, safeStorage, shell } from "electron";
 import { type AksStatus, IPC } from "../common/ipc";
 import { clampConcurrency, resolveClientId } from "../common/model";
 import { AksStore } from "../common/store";
@@ -400,7 +400,7 @@ export default class AksMain extends Main.LensExtension {
    * created. Nothing to check for an install registered in place, which an uninstall does not delete.
    */
   private watchForUninstall(): void {
-    const dir = managedInstallDirectory(import.meta.dirname);
+    const dir = managedInstallDirectory(import.meta.dirname, path.join(app.getPath("userData"), "extensions"));
     if (dir === undefined) return;
     const epoch = activationEpoch();
     void watchForUninstall({
