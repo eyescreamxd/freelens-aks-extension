@@ -1,3 +1,4 @@
+import { type CatalogView, DEFAULT_CATALOG_VIEW } from "./catalog-tree";
 import { type AksCluster, type ClusterInfo, isClusterKey, isDnsHostname, isTenantId, type ServerKind } from "./model";
 
 /**
@@ -16,6 +17,16 @@ const isBoolean = (v: unknown): v is boolean => typeof v === "boolean";
 
 export function toEndpointId(value: unknown): string | undefined {
   return isString(value) && ENDPOINT_ID.test(value) ? value : undefined;
+}
+
+const VIEW_MODES: readonly CatalogView["mode"][] = ["compact", "detailed"];
+
+/** The stored view of the catalog's Azure block, or the default when any part of it is not valid. */
+export function toCatalogView(value: unknown): CatalogView {
+  if (!isRecord(value) || !VIEW_MODES.includes(value.mode as CatalogView["mode"]) || !isBoolean(value.collapsed)) {
+    return { ...DEFAULT_CATALOG_VIEW };
+  }
+  return { mode: value.mode as CatalogView["mode"], collapsed: value.collapsed };
 }
 
 export function toStringList(value: unknown): string[] {
