@@ -55,7 +55,10 @@ function setup(
   return { store, navigate, setView, storeWrite, container };
 }
 
-const row = (name: string) => within(screen.getByRole("listitem", { name }));
+/** A cluster's Connect button, named after the cluster. */
+const connect = (name: string) => screen.getByRole("button", { name: `Connect ${name}` }) as HTMLButtonElement;
+/** The list item of a cluster, found through its Connect button. */
+const row = (name: string) => within(connect(name).closest("li") as HTMLElement);
 
 describe("AzureCatalogView", () => {
   it("shows a sign-in hint when there are no clusters and no accounts", () => {
@@ -80,7 +83,7 @@ describe("AzureCatalogView", () => {
     expect(screen.getByText("Prod")).toBeTruthy();
     expect(row("alpha").getByText("connected")).toBeTruthy();
     expect(row("beta").getByText("connecting")).toBeTruthy();
-    expect(row("alpha").getByRole("button", { name: "Connect" })).toBeTruthy();
+    expect(connect("alpha")).toBeTruthy();
     expect(screen.queryByText("1.30.4")).toBeNull();
     expect(screen.queryByText("westeurope")).toBeNull();
   });
@@ -88,9 +91,9 @@ describe("AzureCatalogView", () => {
   it("compact view shows a power state other than Running and keeps Connect enabled", () => {
     setup([cluster(K1, { powerState: "Stopped" }), cluster(K2, { name: "beta" })]);
     expect(row("alpha").getByText("Stopped")).toBeTruthy();
-    const connect = row("alpha").getByRole("button", { name: "Connect" }) as HTMLButtonElement;
-    expect(connect.disabled).toBe(false);
-    expect(connect.title).toBe("The cluster is Stopped in Azure");
+    const button = connect("alpha");
+    expect(button.disabled).toBe(false);
+    expect(button.title).toBe("The cluster is Stopped in Azure");
     expect(row("beta").queryByText("Running")).toBeNull();
   });
 
@@ -145,6 +148,24 @@ describe("AzureCatalogView", () => {
     expect(setView).toHaveBeenLastCalledWith({ mode: "compact", collapsed: false });
   });
 
+  it("Collapse reports whether the tree is expanded and which list it controls", () => {
+    const { store } = setup([cluster(K1)]);
+    const collapse = screen.getByRole("button", { name: "Collapse" });
+    expect(collapse.getAttribute("aria-expanded")).toBe("true");
+    const list = document.getElementById(collapse.getAttribute("aria-controls") ?? "");
+    expect(list?.tagName).toBe("UL");
+    act(() => store.setCatalogView({ mode: "compact", collapsed: true }));
+    const expand = screen.getByRole("button", { name: "Expand" });
+    expect(expand.getAttribute("aria-expanded")).toBe("false");
+    expect(expand.hasAttribute("aria-controls")).toBe(false);
+  });
+
+  it("names each Connect button after its cluster", () => {
+    setup([cluster(K1), cluster(K2, { name: "beta" })]);
+    expect(connect("alpha")).not.toBe(connect("beta"));
+    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+  });
+
   it("starts collapsed when the stored view is collapsed", () => {
     setup([cluster(K1)], { view: { mode: "detailed", collapsed: true } });
     expect(screen.queryByText("alpha")).toBeNull();
@@ -153,24 +174,24 @@ describe("AzureCatalogView", () => {
 
   it("Connect navigates to /cluster/<key>", () => {
     const { navigate } = setup([cluster(K1)]);
-    fireEvent.click(row("alpha").getByRole("button", { name: "Connect" }));
+    fireEvent.click(connect("alpha"));
     expect(navigate).toHaveBeenCalledWith(`/cluster/${K1}`);
   });
 
   it("cluster without a catalog entity shows unknown status and a disabled Connect", () => {
     const { navigate } = setup([cluster(K1)], { phases: {} });
     expect(row("alpha").getByText("unknown")).toBeTruthy();
-    const connect = row("alpha").getByRole("button", { name: "Connect" }) as HTMLButtonElement;
-    expect(connect.disabled).toBe(true);
-    fireEvent.click(connect);
+    const button = connect("alpha");
+    expect(button.disabled).toBe(true);
+    fireEvent.click(button);
     expect(navigate).not.toHaveBeenCalled();
   });
 
   it("a deleting cluster shows deleting and a disabled Connect; a connected one an enabled Connect", () => {
     setup([cluster(K1), cluster(K2, { name: "beta" })], { phases: { [K1]: "deleting", [K2]: "connected" } });
     expect(row("alpha").getByText("deleting")).toBeTruthy();
-    expect((row("alpha").getByRole("button", { name: "Connect" }) as HTMLButtonElement).disabled).toBe(true);
-    expect((row("beta").getByRole("button", { name: "Connect" }) as HTMLButtonElement).disabled).toBe(false);
+    expect(connect("alpha").disabled).toBe(true);
+    expect(connect("beta").disabled).toBe(false);
   });
 
   it("an unrecognised phase shows unknown", () => {

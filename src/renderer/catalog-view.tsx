@@ -1,5 +1,6 @@
 import { Renderer } from "@freelensapp/extensions";
 import { observer } from "mobx-react";
+import { useId } from "react";
 import { buildCatalogTree, type CatalogView, type TreeCluster } from "../common/catalog-tree";
 import { authLabel, type ClusterOverrides } from "../common/model";
 import { mutedStyle, panelStyle, rowStyle, successStyle, treeListStyle, warningStyle } from "./ui";
@@ -64,7 +65,7 @@ function ClusterRow({
   const status = statusOf(entities, key);
   const notRunning = cluster.powerState !== "Running";
   return (
-    <li aria-label={name}>
+    <li>
       <div style={rowStyle}>
         <span>{name}</span>
         <span style={STATUS_STYLE[status]}>{status}</span>
@@ -73,6 +74,7 @@ function ClusterRow({
             one is going away. */}
         <Button
           label="Connect"
+          aria-label={`Connect ${name}`}
           disabled={status === "unknown" || status === "deleting"}
           // The power state is a snapshot from the last refresh, so it only explains, never blocks.
           title={notRunning ? `The cluster is ${cluster.powerState} in Azure` : undefined}
@@ -109,6 +111,7 @@ export const AzureCatalogView = observer(function AzureCatalogView({
   navigate: (path: string) => void;
   setView: (next: CatalogView) => void;
 }) {
+  const listId = useId();
   const tree = buildCatalogTree(store.clusters, store.clusterInfo);
   const view = store.catalogView;
   const change = (patch: Partial<CatalogView>) => setView({ ...view, ...patch });
@@ -132,10 +135,15 @@ export const AzureCatalogView = observer(function AzureCatalogView({
           label={detailed ? "Compact" : "Detailed"}
           onClick={() => change({ mode: detailed ? "compact" : "detailed" })}
         />
-        <Button label={view.collapsed ? "Expand" : "Collapse"} onClick={() => change({ collapsed: !view.collapsed })} />
+        <Button
+          label={view.collapsed ? "Expand" : "Collapse"}
+          aria-expanded={!view.collapsed}
+          aria-controls={view.collapsed ? undefined : listId}
+          onClick={() => change({ collapsed: !view.collapsed })}
+        />
       </div>
       {!view.collapsed && (
-        <ul style={treeListStyle}>
+        <ul id={listId} style={treeListStyle}>
           {tree.map((tenant) => (
             <li key={tenant.tenantId}>
               <strong title={tenant.tenantId}>{tenant.label}</strong>
