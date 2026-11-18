@@ -91,7 +91,8 @@ export class AuthService {
    * cache and rebuilds it from the snapshot the last `deserialize` gave it, and `serialize` merges memory into that
    * snapshot. A snapshot kept from the first access would bring back every account and token removed since. Storage
    * is read only on the first access (a keychain prompt is not repeated per token); after that, the snapshot is what
-   * was last written.
+   * was last serialized, taken before its write resolves, so an access while the write is pending already sees it.
+   * No lock: MSAL does not release one on every path, and between `serialize` and the snapshot there is no await.
    */
   private readonly cachePlugin: ICachePlugin = {
     beforeCacheAccess: async (ctx: TokenCacheContext) => {
@@ -105,16 +106,26 @@ export class AuthService {
       try {
         ctx.tokenCache.deserialize(serialized);
       } catch {
-        // A corrupt cache counts as empty. The parse error may quote cache content, so it is dropped.
+        // A corrupt cache counts as empty and is replaced by the next write. MSAL keeps the string it failed to parse
+        // as its snapshot and parses it again on every access and write, so both copies are reset. The parse error may
+        // quote cache content (token fragments), so it is dropped.
+        this.loaded = Promise.resolve(undefined);
+        try {
+          ctx.tokenCache.deserialize("");
+        } catch {
+          // An empty snapshot is not parsed; nothing to recover here.
+        }
       }
     },
     afterCacheAccess: async (ctx: TokenCacheContext) => {
       if (!ctx.cacheHasChanged) return;
       const serialized = ctx.tokenCache.serialize();
-      await this.deps.secrets.writeMsalCache(serialized);
+      // Current before the write: an access while it is pending must rebuild memory from this state, not the one
+      // before. Writes are queued in serialize order, so the last one stored is the last one serialized. On a failed
+      // write the snapshot stays: memory is the truth, and the next write persists it.
       this.loaded = Promise.resolve(serialized);
-      // What is stored now equals memory, so there is nothing left to recover.
       this.readFailed = false;
+      await this.deps.secrets.writeMsalCache(serialized);
     },
   };
 

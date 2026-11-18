@@ -3,7 +3,7 @@ import { promises as fs } from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ARM_SCOPE, AuthService, AZURE_CLI_CLIENT_ID } from "./auth";
 import { createMsalNetworkClient } from "./http";
 import { SafeStorageCredentials, type SafeStorageLike } from "./safe-storage-credentials";
@@ -193,15 +193,50 @@ const fakeSafeStorage: SafeStorageLike = {
   },
 };
 
-function memoryCredentials(): CredentialsLike {
+/** Credentials in memory; a `set` waits for `latch.held` while it is set. */
+function memoryCredentials(latch: { held?: Promise<void> } = {}): CredentialsLike {
   const data = new Map<string, string>();
   return {
     isAvailable: async () => true,
     get: async (k) => data.get(k),
-    set: async (k, v) => void data.set(k, v),
+    set: async (k, v) => {
+      await latch.held;
+      data.set(k, v);
+    },
     delete: async (k) => void data.delete(k),
     keys: async () => [...data.keys()],
   };
+}
+
+/** A service over memory credentials, with a restart and a view of what is stored. */
+function setup(creds: CredentialsLike = memoryCredentials()) {
+  const entra = fakeEntra();
+  const order = { ids: [] as string[] };
+  /** A new service over the same stores: what a restart of Freelens starts with. */
+  const start = (): AuthService =>
+    new AuthService({
+      clientId: AZURE_CLI_CLIENT_ID,
+      secrets: new SecretStore(creds),
+      openBrowser: browser(entra),
+      getOrder: () => order.ids,
+      setOrder: (ids) => {
+        order.ids = ids;
+      },
+      networkClient: createMsalNetworkClient(entra.fetch),
+    });
+  const auth = start();
+  /** What the stored cache still holds of a user: account entities and tokens, by the user's object ID. */
+  const stored = async (user: User): Promise<string[]> => {
+    const raw = await new SecretStore(creds).readMsalCache();
+    if (raw === undefined) return [];
+    const cache = JSON.parse(raw) as Record<string, Record<string, unknown>>;
+    return Object.entries(cache).flatMap(([kind, entries]) =>
+      Object.keys(entries ?? {})
+        .filter((key) => key.includes(user.oid))
+        .map((key) => `${kind}:${key}`),
+    );
+  };
+  return { entra, auth, creds, stored, start, order };
 }
 
 describe("AuthService over the real MSAL", () => {
@@ -268,37 +303,6 @@ describe("AuthService over the real MSAL", () => {
   );
 
   describe("sign-out", () => {
-    function setup() {
-      const entra = fakeEntra();
-      const order = { ids: [] as string[] };
-      const creds = memoryCredentials();
-      /** A new service over the same stores: what a restart of Freelens starts with. */
-      const start = (): AuthService =>
-        new AuthService({
-          clientId: AZURE_CLI_CLIENT_ID,
-          secrets: new SecretStore(creds),
-          openBrowser: browser(entra),
-          getOrder: () => order.ids,
-          setOrder: (ids) => {
-            order.ids = ids;
-          },
-          networkClient: createMsalNetworkClient(entra.fetch),
-        });
-      const auth = start();
-      /** What the stored cache still holds of a user: account entities and tokens, by the user's object ID. */
-      const stored = async (user: User): Promise<string[]> => {
-        const raw = await new SecretStore(creds).readMsalCache();
-        if (raw === undefined) return [];
-        const cache = JSON.parse(raw) as Record<string, Record<string, unknown>>;
-        return Object.entries(cache).flatMap(([kind, entries]) =>
-          Object.keys(entries ?? {})
-            .filter((key) => key.includes(user.oid))
-            .map((key) => `${kind}:${key}`),
-        );
-      };
-      return { entra, auth, creds, stored, start };
-    }
-
     it("removes every tenant profile and token of the account", async () => {
       const { auth, creds, stored } = setup();
       const added = await auth.addAccount();
@@ -359,6 +363,73 @@ describe("AuthService over the real MSAL", () => {
       await expect(auth.signOut(second.accountId)).resolves.toEqual({ last: true });
       expect(await auth.accounts()).toEqual([]);
       expect(await stored(OTHER_USER)).toEqual([]);
+    }, 20_000);
+  });
+
+  describe("cache consistency", () => {
+    it.each([
+      ["broken JSON", '{"a":broken'],
+      ["a secret in broken JSON", '{"RefreshToken":{"k":{"secret":refresh-LEAKME}}}'],
+      ["null", "null"],
+    ])(
+      "treats a stored cache of %s as empty, says nothing of it, and replaces it",
+      async (_name, blob) => {
+        const creds = memoryCredentials();
+        await new SecretStore(creds).writeMsalCache(blob);
+        const { auth, start } = setup(creds);
+        const failures: unknown[] = [];
+        const attempt = async <T>(run: () => Promise<T>): Promise<T | undefined> => {
+          try {
+            return await run();
+          } catch (error) {
+            failures.push(error);
+            return undefined;
+          }
+        };
+
+        expect(await attempt(() => auth.accounts())).toEqual([]);
+        const added = await attempt(() => auth.addAccount());
+        expect(added?.accountId).toBe(HOME_ACCOUNT_ID);
+        expect(await attempt(() => auth.getToken(ARM_SCOPE, HOME_ACCOUNT_ID))).toMatchObject({
+          token: expect.any(String),
+        });
+        expect(await attempt(() => start().accounts())).toEqual([added]);
+        const raw = await new SecretStore(creds).readMsalCache();
+        expect(() => JSON.parse(raw ?? "")).not.toThrow();
+        expect(failures.map(String)).toEqual([]);
+      },
+      20_000,
+    );
+
+    it("does not bring back an account whose sign-out is still being written when a token request refreshes it", async () => {
+      const latch: { held?: Promise<void> } = {};
+      const { entra, auth, stored, start } = setup(memoryCredentials(latch));
+      const a = await auth.addAccount();
+      entra.user = OTHER_USER;
+      const b = await auth.addAccount();
+
+      let release: () => void = () => undefined;
+      latch.held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const signingOut = auth.signOut(a.accountId);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      const requests = entra.tokenRequests.length;
+      const token = auth.getToken(ARM_SCOPE, a.accountId, GUEST_TENANT).then(
+        () => "token",
+        (error: Error) => error.name,
+      );
+      await vi
+        .waitFor(() => expect(entra.tokenRequests.length).toBeGreaterThan(requests), { timeout: 300 })
+        .catch(() => undefined);
+      latch.held = undefined;
+      release();
+
+      expect(await token).toBe("NeedsSignInError");
+      await expect(signingOut).resolves.toEqual({ last: false });
+      expect(await auth.accounts()).toEqual([b]);
+      expect(await stored(USER)).toEqual([]);
+      expect(await start().accounts()).toEqual([b]);
     }, 20_000);
   });
 });

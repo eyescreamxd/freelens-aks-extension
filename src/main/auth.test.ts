@@ -67,7 +67,8 @@ function setup(
       tokenCache: {
         serialize: () => JSON.stringify(state.accounts),
         deserialize: (s: string) => {
-          state.accounts = JSON.parse(s) as MsalAccount[];
+          // As MSAL: an empty snapshot is not parsed.
+          if (s !== "") state.accounts = JSON.parse(s) as MsalAccount[];
         },
       },
     } as unknown as TokenCacheContext;
