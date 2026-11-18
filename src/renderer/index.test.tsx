@@ -35,4 +35,16 @@ describe("AksRenderer.onActivate", () => {
     expect(listen).not.toHaveBeenCalled();
     expect(ext.entitySettings).toHaveLength(1);
   });
+
+  it("exposes the subscription and resource group catalog columns", async () => {
+    frame.root = true;
+    vi.spyOn(Renderer.Catalog.catalogCategories, "getForGroupKind").mockReturnValue({
+      on: vi.fn(),
+      off: vi.fn(),
+    } as never);
+    const ext = new AksRenderer(undefined as never);
+    await ext.onActivate();
+    expect(ext.additionalCategoryColumns.map((c) => c.id)).toEqual(["aks-subscription", "aks-resource-group"]);
+    ext.onDeactivate();
+  });
 });

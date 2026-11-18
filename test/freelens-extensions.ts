@@ -85,6 +85,7 @@ export const Renderer = {
     appPreferences: unknown[] = [];
     appPreferenceTabs: unknown[] = [];
     entitySettings: unknown[] = [];
+    additionalCategoryColumns: unknown[] = [];
   },
   // The host's Ipc: one instance per extension, `invoke` and `listen` are spied on by the tests that need them.
   Ipc: class Ipc {

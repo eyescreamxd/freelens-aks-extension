@@ -40,6 +40,11 @@ of a refresh has no field there: it is the `concurrency` value of the extension'
 (`aks-connector-store`), 4 by default. Freelens reads it at activation and clamps it to 1–16;
 anything that is not a number counts as 4.
 
+## Catalog columns
+
+Catalog → Clusters has two extra columns, Subscription (its name, or its ID when the name is
+unknown) and Resource group, filled for the clusters of this extension and empty for the others.
+
 ## Development loop
 
 ```sh

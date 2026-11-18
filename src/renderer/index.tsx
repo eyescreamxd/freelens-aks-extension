@@ -2,6 +2,7 @@ import { Common, Renderer } from "@freelensapp/extensions";
 import { type AksStatus, IPC } from "../common/ipc";
 import { AksStore } from "../common/store";
 import { AzureSettingsView } from "./azure-settings";
+import { catalogColumns } from "./catalog-columns";
 import { type AksClient, createClient } from "./client";
 import { registerContextMenu } from "./context-menu";
 import { ErrorBoundary } from "./error-boundary";
@@ -50,6 +51,7 @@ export default class AksRenderer extends Renderer.LensExtension {
         },
       },
     ];
+    this.additionalCategoryColumns = catalogColumns(store);
 
     // The host activates the extension in every cluster frame too; the menu and notifications belong to the root
     // frame only, or each open cluster would repeat them.
