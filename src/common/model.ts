@@ -107,6 +107,11 @@ export function selectServerKind(c: AksCluster, o?: ClusterOverrides): ServerKin
   return kinds[0];
 }
 
+/** Whether a credential for `kind` must ask for the public FQDN: only a private cluster's is not its default server. */
+export function wantsPublicFqdn(c: Pick<AksCluster, "privateCluster">, kind: ServerKind): boolean {
+  return kind === "public" && c.privateCluster;
+}
+
 export function authLabel(c: AksCluster, o?: ClusterOverrides): "entra" | "entra-azure-rbac" | "admin" | "unavailable" {
   const mode = selectAuthMode(c, o);
   if (mode === undefined) return "unavailable";
@@ -118,6 +123,8 @@ export function authLabel(c: AksCluster, o?: ClusterOverrides): "entra" | "entra
 export interface ClusterInfo {
   endpoints: Partial<Record<ServerKind, { server: string; certificateAuthorityData: string }>>;
   error?: string;
+  /** The error is a failed fetch (ARM unavailable, an unreadable answer), not a denial: the next refresh tries again. */
+  retry?: boolean;
 }
 
 export interface TenantStatus {
@@ -133,4 +140,6 @@ export interface DiscoveryAccount {
   state: "ok" | "needs-sign-in" | "error";
   error?: string;
   tenants: TenantStatus[];
+  /** Signed in just now: a refresh is listing its tenants and clusters. */
+  listing?: boolean;
 }

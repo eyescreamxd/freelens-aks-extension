@@ -1,4 +1,4 @@
-import { type AksCluster, isDnsHostname, type ServerKind } from "../common/model";
+import { type AksCluster, isDnsHostname } from "../common/model";
 
 export type Fetch = typeof globalThis.fetch;
 export type GetArmToken = (tenantId: string | undefined) => Promise<string>;
@@ -102,18 +102,24 @@ export class ArmClient {
     );
   }
 
-  listUserCredential(tenantId: string, resourceId: string, server: ServerKind): Promise<string> {
-    return this.credential(tenantId, resourceId, "listClusterUserCredential", server);
+  /**
+   * `publicFqdn`: the public FQDN of a private cluster (`server-fqdn=public`, as `az aks get-credentials --public-fqdn`).
+   * Otherwise no `server-fqdn`, as az sends none: the server is then the cluster's default, the public FQDN of a public
+   * cluster and the private FQDN of a private one.
+   */
+  listUserCredential(tenantId: string, resourceId: string, publicFqdn: boolean): Promise<string> {
+    return this.credential(tenantId, resourceId, "listClusterUserCredential", publicFqdn);
   }
 
-  listAdminCredential(tenantId: string, resourceId: string, server: ServerKind): Promise<string> {
-    return this.credential(tenantId, resourceId, "listClusterAdminCredential", server);
+  /** `publicFqdn` as for {@link listUserCredential}. */
+  listAdminCredential(tenantId: string, resourceId: string, publicFqdn: boolean): Promise<string> {
+    return this.credential(tenantId, resourceId, "listClusterAdminCredential", publicFqdn);
   }
 
-  private async credential(tenantId: string, resourceId: string, op: string, server: ServerKind): Promise<string> {
+  private async credential(tenantId: string, resourceId: string, op: string, publicFqdn: boolean): Promise<string> {
     // The bearer token must reach ARM only: refuse an ID that would move the request to another host.
     if (!isAksResourceId(resourceId)) throw new ArmError(`ARM POST ${op} failed: Invalid AKS resource ID`, 0);
-    const url = `${ARM}${resourceId}/${op}?api-version=${AKS_API}&server-fqdn=${server}`;
+    const url = `${ARM}${resourceId}/${op}?api-version=${AKS_API}${publicFqdn ? "&server-fqdn=public" : ""}`;
     if (!isArmUrl(url)) throw new ArmError(`ARM POST ${op} failed: Invalid AKS resource ID`, 0);
     const res = await this.request(tenantId, "POST", url);
     const body = (await res.json().catch(() => undefined)) as { kubeconfigs?: Array<{ value?: string }> } | undefined;

@@ -1,5 +1,5 @@
 import { X509Certificate } from "node:crypto";
-import { selectAccount, selectAuthMode, selectServerKind } from "../common/model";
+import { selectAccount, selectAuthMode, selectServerKind, wantsPublicFqdn } from "../common/model";
 import { AKS_SCOPE, type AuthService, NeedsSignInError } from "./auth";
 import { type AdminSecret, parseAksKubeconfig } from "./kubeconfig";
 
@@ -83,6 +83,9 @@ export class CredentialBroker {
     const cluster = this.deps.getCluster(clusterKey);
     if (!cluster) throw new Error("Unknown cluster");
     const info = this.deps.getInfo(clusterKey);
+    if (info?.retry === true && info.error !== undefined) {
+      throw new Error(`The cluster's configuration could not be fetched; refresh to try again (${info.error})`);
+    }
     if (info === undefined || info.error !== undefined || Object.keys(info.endpoints).length === 0) {
       throw new Error("No access to this cluster's configuration (listClusterUserCredential)");
     }
@@ -188,7 +191,7 @@ export class CredentialBroker {
     if (server === undefined) throw new Error("Cluster has no reachable API server address");
     const kubeconfig = await this.deps
       .armFor(accountId)
-      .listAdminCredential(cluster.tenantId, cluster.resourceId, server);
+      .listAdminCredential(cluster.tenantId, cluster.resourceId, wantsPublicFqdn(cluster, server));
     const { secret } = parseAksKubeconfig(kubeconfig);
     if (!isUsable(secret)) throw new Error("Cluster admin credential contains no usable credential");
     // Checked and queued in one synchronous step: a reset or sign-out after this point is queued behind the write in

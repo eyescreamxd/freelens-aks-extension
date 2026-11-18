@@ -67,6 +67,7 @@ function AccountRow({
         <strong>{account.username}</strong>
         {account.state === "needs-sign-in" && <span style={warningStyle}>Sign-in required</span>}
         {account.state === "error" && <span style={errorStyle}>Error</span>}
+        {account.listing === true && <span style={mutedStyle}>Listing tenants and clusters…</span>}
         <Button label="Sign out" disabled={disabled} onClick={() => onSignOut(account.accountId)} />
       </div>
       {account.error !== undefined && <div style={errorStyle}>{account.error}</div>}

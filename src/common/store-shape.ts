@@ -92,7 +92,9 @@ export function toClusterInfo(value: unknown, clusters: Record<string, AksCluste
     }
     const error = isString(info.error) && info.error !== "" ? info.error.slice(0, MAX_ERROR) : undefined;
     if (Object.keys(endpoints).length === 0 && error === undefined) continue;
-    out[key] = error === undefined ? { endpoints } : { endpoints, error };
+    if (error === undefined) out[key] = { endpoints };
+    // A failed fetch stays one: loaded without its flag, it would read as a denial and never be retried.
+    else out[key] = info.retry === true ? { endpoints, error, retry: true } : { endpoints, error };
   }
   return out;
 }

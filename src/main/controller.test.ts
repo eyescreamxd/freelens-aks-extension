@@ -342,6 +342,61 @@ describe("AksController status", () => {
   });
 });
 
+describe("AksController.showSignedIn", () => {
+  const info = (id: string) => ({ accountId: id, username: `${id}@example.com`, homeTenantId: "h" });
+
+  it("shows a new account at once, marked as being listed, until a refresh lists it", async () => {
+    const { controller } = setup([{ clusters: [], accounts: [account("a"), account("b")] }]);
+    controller.seedAccounts([info("a")]);
+    const seen: string[][] = [];
+    controller.onChange((s) => seen.push(s.accounts.map((a) => `${a.accountId}${a.listing ? "*" : ""}`)));
+    controller.showSignedIn(info("b"));
+    expect(seen).toEqual([["a", "b*"]]);
+    expect(controller.usernameOf("b")).toBe("b@example.com");
+    await controller.refreshAfterChange();
+    expect(controller.status().accounts).toEqual([account("a"), account("b")]);
+  });
+
+  it("marks an account already shown as being listed and keeps its tenants", () => {
+    const tenants = [{ tenantId: "t1", displayName: "T1", state: "needs-sign-in" as const }];
+    const { controller } = setup();
+    controller.update({ accounts: [account("a", tenants)] });
+    controller.showSignedIn(info("a"));
+    expect(controller.status().accounts).toEqual([{ ...account("a", tenants), listing: true }]);
+  });
+
+  it("keeps the account through a refresh that began before the sign-in, until the next one lists it", async () => {
+    const gate = deferred<DiscoveryResult>();
+    const { controller } = setup([gate.promise, { clusters: [], accounts: [account("a"), account("b")] }]);
+    const running = controller.refresh();
+    controller.showSignedIn(info("b"));
+    const after = controller.refreshAfterChange();
+    gate.resolve({ clusters: [], accounts: [account("a")] });
+    await running;
+    expect(controller.status().accounts).toEqual([account("a"), { ...account("b"), listing: true }]);
+    await after;
+    expect(controller.status().accounts).toEqual([account("a"), account("b")]);
+  });
+
+  it("stops marking the account as being listed when the refresh fails, and keeps showing it", async () => {
+    const { controller } = setup([Promise.reject(new Error("ARM down"))]);
+    controller.showSignedIn(info("b"));
+    await expect(controller.refreshAfterChange()).rejects.toThrow("ARM down");
+    expect(controller.status().accounts).toEqual([account("b")]);
+  });
+
+  it("does not bring back a dropped account", async () => {
+    const gate = deferred<DiscoveryResult>();
+    const { controller } = setup([gate.promise]);
+    const running = controller.refresh();
+    controller.showSignedIn(info("b"));
+    controller.dropAccount("b");
+    gate.resolve({ clusters: [], accounts: [] });
+    await running;
+    expect(controller.status().accounts).toEqual([]);
+  });
+});
+
 describe("errorMessage", () => {
   it("passes plain messages and caps their length", () => {
     expect(errorMessage(new Error("boom"))).toBe("boom");

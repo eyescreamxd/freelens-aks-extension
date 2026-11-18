@@ -208,7 +208,8 @@ describe("DiscoveryService", () => {
     const { svc, setInfo, info } = setup({ a: arm });
     await svc.refresh();
     expect(arm.listUserCredential).toHaveBeenCalledTimes(1);
-    expect(arm.listUserCredential).toHaveBeenCalledWith(G1, expect.any(String), "public");
+    // No server-fqdn for a public cluster: its default server is the public FQDN.
+    expect(arm.listUserCredential).toHaveBeenCalledWith(G1, expect.any(String), false);
     expect(setInfo).toHaveBeenCalledTimes(1);
     expect(Object.values(info)[0].endpoints.public).toEqual({
       server: A_SERVER,
@@ -229,8 +230,17 @@ describe("DiscoveryService", () => {
     );
     const { svc, info } = setup({ a: arm });
     await svc.refresh();
-    expect(arm.listUserCredential).toHaveBeenCalledWith(G1, expect.any(String), "private");
+    // A private cluster's default server is the private FQDN.
+    expect(arm.listUserCredential).toHaveBeenCalledWith(G1, expect.any(String), false);
     expect(Object.keys(Object.values(info)[0].endpoints)).toEqual(["private"]);
+  });
+
+  it("asks for the public FQDN of a private cluster that has one", async () => {
+    const arm = one({ privateFQDN: "a.privatelink.io", apiServerAccessProfile: { enablePrivateCluster: true } });
+    const { svc, info } = setup({ a: arm });
+    await svc.refresh();
+    expect(arm.listUserCredential).toHaveBeenCalledWith(G1, expect.any(String), true);
+    expect(Object.keys(Object.values(info)[0].endpoints)).toEqual(["public"]);
   });
 
   it.each([
@@ -267,20 +277,35 @@ describe("DiscoveryService", () => {
     expect(Object.values(info)[0]).toEqual({ endpoints: {}, error: "no access to cluster config" });
   });
 
-  it("does not cache anything on a transient credential failure", async () => {
-    const arm = one(
-      {},
-      {
-        user: async () => {
-          throw new ArmError("boom", 500);
-        },
-      },
+  it("records a failed credential call as an error the next refresh retries, then stores the endpoint", async () => {
+    const arm = one();
+    arm.listUserCredential.mockRejectedValueOnce(
+      new ArmError("ARM POST /subscriptions/s1/x/listClusterUserCredential failed: 400 BadRequest", 400),
     );
-    const { svc, setInfo } = setup({ a: arm });
+    const { svc, info } = setup({ a: arm });
     await svc.refresh();
-    expect(setInfo).not.toHaveBeenCalled();
+    expect(Object.values(info)[0]).toEqual({
+      endpoints: {},
+      error: "ARM POST /subscriptions/s1/x/listClusterUserCredential failed: 400 BadRequest",
+      retry: true,
+    });
     await svc.refresh();
     expect(arm.listUserCredential).toHaveBeenCalledTimes(2);
+    expect(Object.values(info)[0]).toEqual({
+      endpoints: { public: { server: A_SERVER, certificateAuthorityData: "Q0E=" } },
+    });
+  });
+
+  it("records a credential that cannot be read with a fixed message, never its content", async () => {
+    const arm = one({}, { user: async () => b64("users: [{name: u, user: {token: SECRET-TOKEN}}]") });
+    const { svc, info } = setup({ a: arm });
+    await svc.refresh();
+    expect(Object.values(info)[0]).toEqual({
+      endpoints: {},
+      error: "Cluster credential has no cluster server",
+      retry: true,
+    });
+    expect(JSON.stringify(info)).not.toContain("SECRET-TOKEN");
   });
 
   it("caches no access for an entra cluster denied the user credential, without trying admin", async () => {
@@ -326,7 +351,14 @@ describe("DiscoveryService", () => {
     });
     const r = await svc.refresh();
     expect(r.clusters.map((c) => c.name)).toEqual(["a", "b"]);
-    expect(Object.keys(info)).toHaveLength(1);
+    // The failed store is recorded on its cluster, for the next refresh to retry, with a fixed message.
+    expect(Object.values(info)).toHaveLength(2);
+    expect(Object.values(info)).toEqual(
+      expect.arrayContaining([
+        { endpoints: {}, error: "Cluster configuration could not be fetched", retry: true },
+        { endpoints: {}, error: "no access to cluster config" },
+      ]),
+    );
   });
 
   it("drops clusters with a malformed resource ID and tenants with an unsafe ID", async () => {
@@ -368,7 +400,48 @@ describe("DiscoveryService", () => {
     expect(peak).toBe(2);
   });
 
-  it("refreshClusterConfig fails on a 500, a network error or a sign-in request; refresh() stays quiet", async () => {
+  it("lists tenants and subscriptions in parallel, never more than `concurrency` listings at once", async () => {
+    let active = 0;
+    let peak = 0;
+    const slow = async <T>(value: T): Promise<T> => {
+      active++;
+      peak = Math.max(peak, active);
+      await new Promise((r) => setTimeout(r, 5));
+      active--;
+      return value;
+    };
+    const subsOf = (t: string): ArmSubscription[] => ["1", "2", "3"].map((n) => sub(t, `${t.slice(0, 1)}-s${n}`));
+    const arm = fakeArm({ tenants: [T1, T2] });
+    arm.listSubscriptions.mockImplementation((t: string) => slow(subsOf(t)));
+    arm.listManagedClusters.mockImplementation((_t: string, s: string) => slow([mc(s, "rg", `c-${s}`)]));
+    const r = await setup({ a: arm }, { concurrency: 3 }).svc.refresh();
+    expect(r.clusters).toHaveLength(6);
+    expect(peak).toBe(3);
+  });
+
+  it("keeps the listing order of tenants, clusters and gaps when later listings answer first", async () => {
+    const delays: Record<string, number> = { [G1]: 20, [G2]: 1, s1: 15, s2: 1 };
+    const wait = (key: string) => new Promise((r) => setTimeout(r, delays[key] ?? 0));
+    const arm = fakeArm({ tenants: [T1, T2] });
+    arm.listSubscriptions.mockImplementation(async (t: string) => {
+      await wait(t);
+      return t === G1 ? [sub(G1, "s1"), sub(G1, "s2")] : [sub(G2, "s3"), sub(G2, "s4")];
+    });
+    arm.listManagedClusters.mockImplementation(async (_t: string, s: string) => {
+      await wait(s);
+      if (s === "s2" || s === "s4") throw new ArmError("busy", 503);
+      return [mc(s, "rg", `c-${s}`)];
+    });
+    const r = await setup({ a: arm }, { concurrency: 8 }).svc.refresh();
+    expect(r.accounts[0].tenants.map((t) => t.tenantId)).toEqual([G1, G2]);
+    expect(r.clusters.map((c) => c.name)).toEqual(["c-s1", "c-s3"]);
+    expect(r.incomplete).toEqual([
+      { accountId: "a", tenantId: G1, subscriptionId: "s2" },
+      { accountId: "a", tenantId: G2, subscriptionId: "s4" },
+    ]);
+  });
+
+  it("refreshClusterConfig fails on a 500, a network error or a sign-in request; refresh() records it for retry", async () => {
     const failures = [
       new ArmError("ARM POST x failed: 500", 500),
       new ArmError("ARM POST x failed: network error", 0),
@@ -378,9 +451,10 @@ describe("DiscoveryService", () => {
       const arm = one({}, { user: async () => Promise.reject(failure) });
       const { svc, setInfo } = setup({ a: arm });
       const { clusters } = await svc.refresh();
-      expect(setInfo).not.toHaveBeenCalled();
+      expect(setInfo).toHaveBeenCalledTimes(1);
+      expect(setInfo.mock.calls[0][1]).toEqual({ endpoints: {}, error: failure.message, retry: true });
       await expect(svc.refreshClusterConfig(clusters[0])).rejects.toBe(failure);
-      expect(setInfo).not.toHaveBeenCalled();
+      expect(setInfo).toHaveBeenCalledTimes(1);
     }
   });
 

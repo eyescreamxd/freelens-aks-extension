@@ -4,7 +4,7 @@ import { NeedsSignInError } from "./auth";
 import { errorMessage } from "./controller";
 
 import type { AksCluster, AuthMode, ClusterOverrides, ServerKind } from "../common/model";
-import type { AuthService } from "./auth";
+import type { AccountInfo, AuthService } from "./auth";
 import type { CredentialBroker } from "./broker";
 import type { AksCatalog } from "./catalog";
 import type { AksController } from "./controller";
@@ -27,6 +27,7 @@ export interface HandlerDeps {
     | "applyAll"
     | "cleanupOrphans"
     | "markNeedsSignIn"
+    | "showSignedIn"
     | "dropAccount"
     | "exclusive"
   >;
@@ -113,7 +114,7 @@ export function createHandlers(deps: HandlerDeps): AksHandlers {
   };
 
   /** One interactive sign-in at a time, bounded by a timeout; then a refresh that sees the result. */
-  const interactive = async (signIn: () => Promise<unknown>): Promise<void> => {
+  const interactive = async (signIn: () => Promise<AccountInfo | undefined>): Promise<void> => {
     if (signingIn) throw new Error("Sign-in already in progress");
     signingIn = true;
     controller.update({ signingIn: true });
@@ -122,20 +123,28 @@ export function createHandlers(deps: HandlerDeps): AksHandlers {
     const timeout = new Promise<"timeout">((resolve) => {
       timer = setTimeout(() => resolve("timeout"), timeoutMs);
     });
+    let info: AccountInfo | undefined;
     try {
-      if ((await Promise.race([attempt, timeout])) === "timeout") {
+      const outcome = await Promise.race([attempt, timeout]);
+      if (outcome === "timeout") {
         // A browser sign-in finished after we gave up still adds the account: show it when it lands.
         attempt.then(
-          () => controller.refreshAfterChange().catch(() => undefined),
+          (info) => {
+            if (info !== undefined) controller.showSignedIn(info);
+            return controller.refreshAfterChange().catch(() => undefined);
+          },
           () => undefined,
         );
         throw new Error("Sign-in timed out");
       }
+      info = outcome;
     } finally {
       clearTimeout(timer);
       signingIn = false;
       controller.update({ signingIn: false });
     }
+    // Shown at once: the refresh that lists its tenants and clusters can take a while.
+    if (info !== undefined) controller.showSignedIn(info);
     await controller.refreshAfterChange();
   };
 

@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { Common } from "@freelensapp/extensions";
+import { describe, expect, it, vi } from "vitest";
 import { toAksCluster } from "../main/arm-client";
 import { type AksCluster, AZURE_CLI_CLIENT_ID } from "./model";
 import { AksStore } from "./store";
@@ -183,8 +184,61 @@ describe("AksStore load checks", () => {
     expect(s.clusterInfo[KEY].error).toHaveLength(300);
   });
 
+  it("keeps a failed fetch retryable, and drops a retry flag that is not true", () => {
+    const s = loaded({
+      clusters: { [KEY]: cluster(KEY), [OTHER]: cluster(OTHER) },
+      clusterInfo: {
+        [KEY]: { endpoints: {}, error: "ARM POST x failed: 400", retry: true },
+        [OTHER]: { endpoints: {}, error: "no access", retry: "yes" },
+      },
+    });
+    expect(s.clusterInfo[KEY]).toEqual({ endpoints: {}, error: "ARM POST x failed: 400", retry: true });
+    expect(s.clusterInfo[OTHER]).toEqual({ endpoints: {}, error: "no access" });
+  });
+
+  it("warns with counts only when the load drops stored clusters or their info", () => {
+    const warn = vi.mocked(Common.logger.warn);
+    warn.mockClear();
+    loaded({
+      clusters: { [KEY]: cluster(KEY), [OTHER]: { ...cluster(OTHER), resourceId: 5 } },
+      clusterInfo: {
+        [KEY]: { endpoints: { public: { server: "https://evil.example:443", certificateAuthorityData: CA } } },
+      },
+    });
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(
+      "[AKS-CONNECTOR]: the store file had entries that failed its checks and were dropped: 1 of 2 clusters, 1 of 1 cluster infos",
+    );
+    warn.mockClear();
+    loaded({ clusters: { [KEY]: cluster(KEY) } });
+    expect(warn).not.toHaveBeenCalled();
+  });
+
   it("drops account order entries that are not strings", () => {
     expect(loaded({ accountOrder: ["a", 5, null, "b"] }).accountOrder).toEqual(["a", "b"]);
     expect(loaded({ accountOrder: "a" }).accountOrder).toEqual([]);
+  });
+});
+
+describe("AksStore sync to the other process", () => {
+  it("serializes to a model that survives structured clone, which the host's IPC uses", () => {
+    const s = new AksStore();
+    s.setAccountOrder(["a"]);
+    s.setClusters({ [KEY]: cluster(KEY) });
+    s.setInfo(KEY, {
+      endpoints: { public: { server: "https://c.hcp.westeurope.azmk8s.io:443", certificateAuthorityData: CA } },
+    });
+    s.setOverrides(KEY, { mode: "admin" });
+    const model = s.toJSON();
+    expect(() => structuredClone(model)).not.toThrow();
+    // What the other process loads from the message is what this one holds.
+    expect(loaded(structuredClone(model) as unknown as Record<string, unknown>).toJSON()).toEqual(model);
+  });
+
+  it("leaves unset fields out, since the host's file store throws on an undefined value", () => {
+    const model = new AksStore().toJSON();
+    expect(Object.values(model)).not.toContain(undefined);
+    expect(model).not.toHaveProperty("endpointId");
+    expect(model).not.toHaveProperty("lastRefresh");
   });
 });

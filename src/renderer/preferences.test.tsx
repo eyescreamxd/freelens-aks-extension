@@ -60,6 +60,12 @@ describe("PreferencesView", () => {
     expect(client.invoke).toHaveBeenCalledWith(IPC.addAccount);
   });
 
+  it("marks an account that just signed in while its tenants and clusters are listed", async () => {
+    renderWith(status({ refreshing: true, accounts: [account("a"), account("b", { tenants: [], listing: true })] }));
+    expect(await screen.findByText("b@example.com")).toBeTruthy();
+    expect(screen.getAllByText("Listing tenants and clusters…")).toHaveLength(1);
+  });
+
   it("shows a tenant that needs sign-in under its account with a button for it", async () => {
     const { client } = renderWith(
       status({

@@ -1,5 +1,5 @@
 import { Common } from "@freelensapp/extensions";
-import { action, observable } from "mobx";
+import { action, observable, toJS } from "mobx";
 import {
   type AksCluster,
   AZURE_CLI_CLIENT_ID,
@@ -22,6 +22,17 @@ export interface AksStoreModel {
   overrides: Record<string, ClusterOverrides>;
   clusterInfo: Record<string, ClusterInfo>;
   lastRefresh?: string;
+}
+
+const countOf = (value: unknown): number =>
+  typeof value === "object" && value !== null && !Array.isArray(value) ? Object.keys(value).length : 0;
+
+/** One warning for every kind of entry a load dropped, with counts only: the entries are the user's data. */
+function warnDropped(counts: Array<[what: string, stored: number, kept: number]>): void {
+  const dropped = counts.filter(([, stored, kept]) => kept < stored);
+  if (dropped.length === 0) return;
+  const parts = dropped.map(([what, stored, kept]) => `${stored - kept} of ${stored} ${what}`).join(", ");
+  Common.logger.warn(`[AKS-CONNECTOR]: the store file had entries that failed its checks and were dropped: ${parts}`);
 }
 
 export class AksStore extends Common.Store.ExtensionStore<AksStoreModel> {
@@ -57,19 +68,30 @@ export class AksStore extends Common.Store.ExtensionStore<AksStoreModel> {
     this.clusters = toClusters(data.clusters);
     this.overrides = typeof data.overrides === "object" && data.overrides !== null ? data.overrides : {};
     this.clusterInfo = toClusterInfo(data.clusterInfo, this.clusters);
+    warnDropped([
+      ["clusters", countOf(data.clusters), Object.keys(this.clusters).length],
+      ["cluster infos", countOf(data.clusterInfo), Object.keys(this.clusterInfo).length],
+    ]);
     this.lastRefresh = typeof data.lastRefresh === "string" ? data.lastRefresh : undefined;
   }
 
+  /**
+   * Plain data, not mobx proxies: the host sends the model to the other process over Electron IPC, whose structured
+   * clone refuses a proxy, so a proxied model never reaches the renderer and its store keeps what it loaded at start.
+   * An unset optional field is left out: the host writes each key with conf, which throws on `undefined`, and a throw
+   * there skips the remaining keys and the message to the other process.
+   */
   toJSON(): AksStoreModel {
+    // toJS returns a plain (non-observable) root as it is, so each observable field is converted on its own.
     return {
       clientId: this.clientId,
       concurrency: this.concurrency,
-      accountOrder: this.accountOrder,
-      endpointId: this.endpointId,
-      clusters: this.clusters,
-      overrides: this.overrides,
-      clusterInfo: this.clusterInfo,
-      lastRefresh: this.lastRefresh,
+      accountOrder: toJS(this.accountOrder),
+      ...(this.endpointId === undefined ? {} : { endpointId: this.endpointId }),
+      clusters: toJS(this.clusters),
+      overrides: toJS(this.overrides),
+      clusterInfo: toJS(this.clusterInfo),
+      ...(this.lastRefresh === undefined ? {} : { lastRefresh: this.lastRefresh }),
     };
   }
 

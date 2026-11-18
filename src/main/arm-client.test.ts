@@ -193,22 +193,23 @@ describe("ArmClient", () => {
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
-  it("posts listClusterUserCredential with server-fqdn", async () => {
+  it("posts listClusterUserCredential without server-fqdn, like az aks get-credentials", async () => {
     const { client, calls } = setup([json(200, { kubeconfigs: [{ name: "clusterUser", value: "QUJD" }] })]);
     const v = await client.listUserCredential(
       "t1",
       "/subscriptions/s/resourceGroups/rg/providers/Microsoft.ContainerService/managedClusters/c",
-      "public",
+      false,
     );
     expect(v).toBe("QUJD");
     expect(calls[0].method).toBe("POST");
-    expect(calls[0].url).toContain("/listClusterUserCredential?api-version=2024-09-01&server-fqdn=public");
+    expect(new URL(calls[0].url).search).toBe("?api-version=2024-09-01");
   });
 
-  it("posts listClusterAdminCredential", async () => {
+  it("asks for the public FQDN of a private cluster with server-fqdn=public, like az --public-fqdn", async () => {
     const { client, calls } = setup([json(200, { kubeconfigs: [{ value: "QURN" }] })]);
-    expect(await client.listAdminCredential("t1", RID, "private")).toBe("QURN");
-    expect(calls[0].url).toContain("/listClusterAdminCredential?api-version=2024-09-01&server-fqdn=private");
+    expect(await client.listAdminCredential("t1", RID, true)).toBe("QURN");
+    expect(new URL(calls[0].url).pathname).toMatch(/\/listClusterAdminCredential$/);
+    expect(new URL(calls[0].url).search).toBe("?api-version=2024-09-01&server-fqdn=public");
   });
 
   it.each([
@@ -225,7 +226,7 @@ describe("ArmClient", () => {
     ["extra segments", `${RID}/../../x`],
   ])("refuses a credential call for a resource ID with %s, sending no token", async (_name, resourceId) => {
     const { client, fetch, getToken } = setup([json(200, { kubeconfigs: [{ value: "QUJD" }] })]);
-    await expect(client.listAdminCredential("t", resourceId, "public")).rejects.toThrow("Invalid AKS resource ID");
+    await expect(client.listAdminCredential("t", resourceId, false)).rejects.toThrow("Invalid AKS resource ID");
     expect(fetch).not.toHaveBeenCalled();
     expect(getToken).not.toHaveBeenCalled();
   });
@@ -240,7 +241,7 @@ describe("ArmClient", () => {
 
   it("fails when credential response has no kubeconfig", async () => {
     const { client } = setup([json(200, { kubeconfigs: [] })]);
-    await expect(client.listUserCredential("t", RID, "public")).rejects.toBeInstanceOf(ArmError);
+    await expect(client.listUserCredential("t", RID, false)).rejects.toBeInstanceOf(ArmError);
   });
 });
 

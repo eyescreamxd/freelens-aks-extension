@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { stringify } from "yaml";
 import { type AksStatus, IPC } from "../common/ipc";
-import { NeedsSignInError } from "./auth";
+import { type AccountInfo, NeedsSignInError } from "./auth";
 import { CredentialBroker } from "./broker";
 import { AksCatalog } from "./catalog";
 import { AksController } from "./controller";
@@ -87,6 +87,7 @@ function setup(over: { signOut?: { last: boolean } } = {}) {
       applyAll: vi.fn(log("applyAll")),
       cleanupOrphans: vi.fn(log("cleanupOrphans")),
       markNeedsSignIn: vi.fn(),
+      showSignedIn: vi.fn((info: { accountId: string }) => calls.push(`showSignedIn:${info.accountId}`)),
       dropAccount: vi.fn((id: string) => calls.push(`dropAccount:${id}`)),
       exclusive: async <T>(task: () => Promise<T>): Promise<T> => {
         calls.push("exclusive");
@@ -95,7 +96,9 @@ function setup(over: { signOut?: { last: boolean } } = {}) {
     },
     auth: {
       addAccount: vi.fn(log("addAccount", { accountId: "a", username: "u", homeTenantId: "h" })),
-      signInTenant: vi.fn(log("signInTenant")),
+      signInTenant: vi.fn(
+        log<AccountInfo | undefined>("signInTenant", { accountId: "a", username: "u", homeTenantId: "h" }),
+      ),
       signOut: vi.fn(log("signOut", over.signOut ?? { last: false })),
     },
     discovery: { refreshClusterConfig: vi.fn(log("refreshClusterConfig")) },
@@ -272,10 +275,11 @@ describe("createHandlers", () => {
     expect(deps.broker.resetAdmin).toHaveBeenCalledWith("k1");
   });
 
-  it("addAccount signs in and then refreshes", async () => {
+  it("addAccount signs in, shows the account at once, and then refreshes", async () => {
     const { handlers, calls, deps } = setup();
     await expect(handlers.addAccount()).resolves.toMatchObject({ ok: true });
-    expect(calls).toEqual(["addAccount", "refreshAfterChange"]);
+    expect(calls).toEqual(["addAccount", "showSignedIn:a", "refreshAfterChange"]);
+    expect(deps.controller.showSignedIn).toHaveBeenCalledWith({ accountId: "a", username: "u", homeTenantId: "h" });
     expect(deps.controller.update).toHaveBeenCalledWith({ signingIn: true });
     expect(deps.controller.update).toHaveBeenLastCalledWith({ signingIn: false });
   });
@@ -286,7 +290,21 @@ describe("createHandlers", () => {
     await expect(handlers.signInTenant("a", TENANT)).resolves.toMatchObject({ ok: true });
     expect(deps.auth.signInTenant).toHaveBeenCalledWith("a", TENANT);
     await expect(handlers.signInTenant("a", "contoso.onmicrosoft.com")).resolves.toMatchObject({ ok: true });
-    expect(calls).toEqual(["signInTenant", "refreshAfterChange", "signInTenant", "refreshAfterChange"]);
+    expect(calls).toEqual([
+      "signInTenant",
+      "showSignedIn:a",
+      "refreshAfterChange",
+      "signInTenant",
+      "showSignedIn:a",
+      "refreshAfterChange",
+    ]);
+  });
+
+  it("signInTenant shows nothing new when the sign-in returned no account", async () => {
+    const { handlers, calls, deps } = setup();
+    deps.auth.signInTenant.mockImplementationOnce(async () => undefined);
+    await expect(handlers.signInTenant("a", TENANT)).resolves.toMatchObject({ ok: true });
+    expect(calls).toEqual(["refreshAfterChange"]);
   });
 
   it.each(["t1", "../common", "organizations/x", "a b", "contoso", `${"x".repeat(64)}.example`])(
@@ -328,6 +346,7 @@ describe("createHandlers", () => {
     expect(deps.controller.update).toHaveBeenLastCalledWith({ signingIn: false });
     finish();
     await vi.advanceTimersByTimeAsync(0);
+    expect(deps.controller.showSignedIn).toHaveBeenCalledWith({ accountId: "a", username: "u", homeTenantId: "h" });
     expect(deps.controller.refreshAfterChange).toHaveBeenCalledTimes(1);
   });
 

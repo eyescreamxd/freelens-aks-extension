@@ -160,6 +160,15 @@ describe("CredentialBroker rejections", () => {
     expect(s.listAdminCredential).not.toHaveBeenCalled();
   });
 
+  it("a failed fetch of the configuration says why, and skips ARM", async () => {
+    const error = "ARM POST /subscriptions/s/x/listClusterUserCredential failed: 400 BadRequest";
+    const s = setup({ c: { aadManaged: false }, info: { endpoints: {}, error, retry: true } });
+    await expect(s.broker.resolve("k1")).rejects.toThrow(
+      `The cluster's configuration could not be fetched; refresh to try again (${error})`,
+    );
+    expect(s.listAdminCredential).not.toHaveBeenCalled();
+  });
+
   it("no endpoint info at all, or an empty one, skips ARM", async () => {
     for (const info of [undefined, { endpoints: {} }]) {
       const s = setup({ c: { aadManaged: false } });
@@ -211,7 +220,7 @@ describe("CredentialBroker admin", () => {
       token: "adm-tok",
       expirationTimestamp: VALID_TO.toISOString(),
     });
-    expect(s.listAdminCredential).toHaveBeenCalledWith("t1", cluster().resourceId, "public");
+    expect(s.listAdminCredential).toHaveBeenCalledWith("t1", cluster().resourceId, false);
     expect(s.armFor).toHaveBeenCalledWith("a");
     expect(s.store.get("k1")?.clientCertificateData).toBe(CERT_PEM);
   });

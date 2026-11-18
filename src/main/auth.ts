@@ -182,7 +182,8 @@ export class AuthService {
     if (!order.includes(accountId)) this.deps.setOrder([...order, accountId]);
   }
 
-  async signInTenant(accountId: string, tenantId: string): Promise<void> {
+  /** Returns the account the user signed in with, which may be another than the one hinted. */
+  async signInTenant(accountId: string, tenantId: string): Promise<AccountInfo | undefined> {
     await this.requireStorage();
     this.retryFailedRead();
     const account = await this.findProfile(accountId);
@@ -196,7 +197,10 @@ export class AuthService {
       errorTemplate: ERROR_TEMPLATE,
     });
     // The login hint is only a hint: the user may pick another account in the browser, which is then a new one.
-    if (result.account) this.appendToOrder(result.account.homeAccountId);
+    if (!result.account) return undefined;
+    const info = toAccountInfo(result.account);
+    this.appendToOrder(info.accountId);
+    return info;
   }
 
   async accounts(): Promise<AccountInfo[]> {

@@ -94,6 +94,10 @@ export class AksController {
   private epoch = 0;
   /** Set on deactivation: no refresh starts, and a run in flight drops its results. */
   private disposed = false;
+  /** Runs started so far; numbers the run that publishes. */
+  private runs = 0;
+  /** Accounts shown as being listed, with the number of runs started when they were signed in. */
+  private readonly listing = new Map<string, number>();
 
   constructor(private readonly deps: ControllerDeps) {
     this.state = {
@@ -133,6 +137,51 @@ export class AksController {
     });
   }
 
+  /**
+   * Shows an account that just signed in, marked as being listed, before the refresh that lists it. A refresh that
+   * began before the sign-in does not drop it; the first one that began after it replaces the entry.
+   */
+  showSignedIn(info: AccountInfo): void {
+    this.listing.set(info.accountId, this.runs);
+    const shown = this.state.accounts.some((a) => a.accountId === info.accountId);
+    const accounts = shown
+      ? this.state.accounts.map((a) => (a.accountId === info.accountId ? { ...a, listing: true } : a))
+      : [
+          ...this.state.accounts,
+          { accountId: info.accountId, username: info.username, state: "ok" as const, tenants: [], listing: true },
+        ];
+    this.update({ accounts });
+  }
+
+  /**
+   * The accounts a run publishes: the listed ones, plus those signed in after the run began (still being listed).
+   * Accounts signed in before it began are settled by it, listed or not.
+   */
+  private settleListing(started: number, listed: DiscoveryAccount[]): DiscoveryAccount[] {
+    const later = this.state.accounts.filter((a) => {
+      const since = this.listing.get(a.accountId);
+      return since !== undefined && since >= started;
+    });
+    for (const [id, since] of this.listing) if (since < started) this.listing.delete(id);
+    const ids = new Set(listed.map((a) => a.accountId));
+    return [...listed, ...later.filter((a) => !ids.has(a.accountId))];
+  }
+
+  /** After a failed run: what it was to list is no longer shown as being listed. */
+  private stopListing(started: number): void {
+    const settled = [...this.listing].filter(([, since]) => since < started).map(([id]) => id);
+    if (settled.length === 0) return;
+    for (const id of settled) this.listing.delete(id);
+    this.state = {
+      ...this.state,
+      accounts: this.state.accounts.map((a) => {
+        if (!settled.includes(a.accountId)) return a;
+        const { listing: _, ...rest } = a;
+        return rest;
+      }),
+    };
+  }
+
   usernameOf(accountId: string): string {
     return this.state.accounts.find((a) => a.accountId === accountId)?.username ?? "";
   }
@@ -160,6 +209,7 @@ export class AksController {
   }
 
   dropAccount(accountId: string): void {
+    this.listing.delete(accountId);
     this.update({ accounts: this.state.accounts.filter((a) => a.accountId !== accountId) });
   }
 
@@ -268,11 +318,13 @@ export class AksController {
 
   private async run(): Promise<void> {
     const epoch = this.epoch;
+    const started = ++this.runs;
     this.update({ refreshing: true });
     try {
       const result = await this.deps.discovery.refresh();
       if (epoch !== this.epoch) {
         // An exclusive task (a sign-out) or deactivation came meanwhile: these results predate it.
+        this.stopListing(started);
         this.update({ refreshing: false });
         return;
       }
@@ -284,7 +336,7 @@ export class AksController {
       this.deps.store.setClusters(next);
       this.deps.store.setLastRefresh(lastRefresh);
       // Labels read usernames, so accounts go first.
-      this.state = { ...this.state, accounts: result.accounts, lastRefresh };
+      this.state = { ...this.state, accounts: this.settleListing(started, result.accounts), lastRefresh };
       try {
         await this.applyAll();
       } finally {
@@ -294,6 +346,7 @@ export class AksController {
       }
       this.update({ refreshing: false, error: undefined });
     } catch (error) {
+      this.stopListing(started);
       // An overtaken run's error is about state that no longer exists: do not show it.
       this.update(epoch === this.epoch ? { refreshing: false, error: errorMessage(error) } : { refreshing: false });
       throw error;
