@@ -21,18 +21,21 @@ interface CatalogEntities {
   getById(id: string): { status: { phase: string } } | undefined;
 }
 
-type Status = "connected" | "connecting" | "disconnected" | "unknown";
+/** The entity's phase; `unknown` for a missing entity or a phase the host may add later. */
+type Status = "connected" | "connecting" | "disconnected" | "deleting" | "unknown";
+const KNOWN_PHASES: readonly string[] = ["connected", "connecting", "disconnected", "deleting"];
 
 const STATUS_STYLE: Record<Status, CSSProperties> = {
   connected: successStyle,
   connecting: warningStyle,
   disconnected: mutedStyle,
+  deleting: mutedStyle,
   unknown: mutedStyle,
 };
 
 function statusOf(entities: CatalogEntities, key: string): Status {
   const phase = entities.getById(key)?.status.phase;
-  return phase === "connected" || phase === "connecting" || phase === "disconnected" ? phase : "unknown";
+  return phase !== undefined && KNOWN_PHASES.includes(phase) ? (phase as Status) : "unknown";
 }
 
 function Fact({ name, value }: { name: string; value: string }) {
@@ -64,8 +67,13 @@ function ClusterRow({
       <div style={rowStyle}>
         <span>{name}</span>
         <span style={STATUS_STYLE[status]}>{status}</span>
-        {/* Without an entity the host has no cluster to open. */}
-        <Button label="Connect" disabled={status === "unknown"} onClick={() => navigate(`/cluster/${key}`)} />
+        {/* Without an entity (or with a phase this code does not know) the host may have no cluster to open; a deleting
+            one is going away. */}
+        <Button
+          label="Connect"
+          disabled={status === "unknown" || status === "deleting"}
+          onClick={() => navigate(`/cluster/${key}`)}
+        />
       </div>
       {detailed && (
         <div style={rowStyle}>

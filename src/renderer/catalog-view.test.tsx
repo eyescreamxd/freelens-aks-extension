@@ -157,6 +157,18 @@ describe("AzureCatalogView", () => {
     expect(navigate).not.toHaveBeenCalled();
   });
 
+  it("a deleting cluster shows deleting and a disabled Connect; a connected one an enabled Connect", () => {
+    setup([cluster(K1), cluster(K2, { name: "beta" })], { phases: { [K1]: "deleting", [K2]: "connected" } });
+    expect(row("alpha").getByText("deleting")).toBeTruthy();
+    expect((row("alpha").getByRole("button", { name: "Connect" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((row("beta").getByRole("button", { name: "Connect" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("an unrecognised phase shows unknown", () => {
+    setup([cluster(K1)], { phases: { [K1]: "warming-up" } });
+    expect(row("alpha").getByText("unknown")).toBeTruthy();
+  });
+
   it("re-renders when the store changes", () => {
     const { store } = setup([cluster(K1)], { phases: { [K1]: "disconnected", [K2]: "connected" } });
     expect(screen.queryByText("beta")).toBeNull();
