@@ -1,0 +1,150 @@
+// @vitest-environment jsdom
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act } from "react";
+import { describe, expect, it, vi } from "vitest";
+import { AksStore } from "../common/store";
+import { AzureCatalogView } from "./catalog-view";
+
+import type { AksCluster } from "../common/model";
+
+const T1 = "11111111-1111-1111-1111-111111111111";
+const K1 = "1".repeat(64);
+const K2 = "2".repeat(64);
+
+const cluster = (key: string, extra: Partial<AksCluster> = {}): AksCluster => ({
+  key,
+  resourceId: `/subscriptions/sub-1/resourceGroups/rg-main/providers/Microsoft.ContainerService/managedClusters/${key}`,
+  name: "alpha",
+  tenantId: T1,
+  tenantName: "Contoso",
+  subscriptionId: "sub-1",
+  subscriptionName: "Prod",
+  resourceGroup: "rg-main",
+  location: "westeurope",
+  kubernetesVersion: "1.30.4",
+  powerState: "Running",
+  aadManaged: true,
+  aadLegacy: false,
+  azureRbac: true,
+  localAccountsDisabled: false,
+  privateCluster: false,
+  accountIds: ["a"],
+  ...extra,
+});
+
+function setup(
+  clusters: AksCluster[],
+  opts: { phases?: Record<string, string>; view?: AksStore["catalogView"]; error?: string } = {},
+) {
+  const store = new AksStore();
+  store.setClusters(Object.fromEntries(clusters.map((c) => [c.key, c])));
+  if (opts.error !== undefined) store.setInfo(clusters[0].key, { endpoints: {}, error: opts.error });
+  if (opts.view !== undefined) store.setCatalogView(opts.view);
+  const phases = opts.phases ?? Object.fromEntries(clusters.map((c) => [c.key, "disconnected"]));
+  const entities = {
+    getById: (id: string) => (Object.hasOwn(phases, id) ? { status: { phase: phases[id] } } : undefined),
+  };
+  const navigate = vi.fn();
+  const setCatalogView = vi.spyOn(store, "setCatalogView");
+  render(<AzureCatalogView store={store} entities={entities} navigate={navigate} />);
+  return { store, navigate, setCatalogView };
+}
+
+const row = (name: string) => within(screen.getByRole("listitem", { name }));
+
+describe("AzureCatalogView", () => {
+  it("shows a sign-in hint when there are no clusters", () => {
+    setup([]);
+    expect(screen.getByText(/Sign in in Preferences → Azure AKS/)).toBeTruthy();
+    expect(screen.queryByRole("list")).toBeNull();
+  });
+
+  it("compact view lists tenant, subscription and cluster names with status and Connect", () => {
+    setup([cluster(K1), cluster(K2, { name: "beta" })], { phases: { [K1]: "connected", [K2]: "connecting" } });
+    expect(screen.getByText("Contoso")).toBeTruthy();
+    expect(screen.getByText("Prod")).toBeTruthy();
+    expect(row("alpha").getByText("connected")).toBeTruthy();
+    expect(row("beta").getByText("connecting")).toBeTruthy();
+    expect(row("alpha").getByRole("button", { name: "Connect" })).toBeTruthy();
+    expect(screen.queryByText("1.30.4")).toBeNull();
+    expect(screen.queryByText("westeurope")).toBeNull();
+  });
+
+  it("labels a tenant and subscription without names by their IDs", () => {
+    setup([cluster(K1, { tenantName: "", subscriptionName: "" })]);
+    expect(screen.getByText(T1)).toBeTruthy();
+    expect(screen.getByText("sub-1")).toBeTruthy();
+  });
+
+  it("shows the config error in the compact view too", () => {
+    setup([cluster(K1)], { error: "no access to listClusterUserCredential" });
+    expect(row("alpha").getByText(/no access to listClusterUserCredential/)).toBeTruthy();
+  });
+
+  it("detailed view adds version, region, power state, auth mode, resource group and the config error", () => {
+    setup([cluster(K1)], { view: { mode: "detailed", collapsed: false }, error: "no access" });
+    const r = row("alpha");
+    expect(r.getByText("1.30.4")).toBeTruthy();
+    expect(r.getByText("westeurope")).toBeTruthy();
+    expect(r.getByText("Running")).toBeTruthy();
+    expect(r.getByText("entra-azure-rbac")).toBeTruthy();
+    expect(r.getByText("rg-main")).toBeTruthy();
+    expect(r.getByText(/no access/)).toBeTruthy();
+  });
+
+  it("detailed view follows the stored sign-in override", () => {
+    const { store } = setup([cluster(K1)], { view: { mode: "detailed", collapsed: false } });
+    act(() => store.setOverrides(K1, { mode: "admin" }));
+    expect(row("alpha").getByText("admin")).toBeTruthy();
+  });
+
+  it("toggle switches the mode and stores it", () => {
+    const { setCatalogView, store } = setup([cluster(K1)]);
+    fireEvent.click(screen.getByRole("button", { name: "Detailed" }));
+    expect(setCatalogView).toHaveBeenCalledWith({ mode: "detailed", collapsed: false });
+    expect(store.catalogView).toEqual({ mode: "detailed", collapsed: false });
+    expect(row("alpha").getByText("1.30.4")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Compact" }));
+    expect(setCatalogView).toHaveBeenLastCalledWith({ mode: "compact", collapsed: false });
+  });
+
+  it("collapse hides the tree and is stored", () => {
+    const { setCatalogView } = setup([cluster(K1)]);
+    fireEvent.click(screen.getByRole("button", { name: "Collapse" }));
+    expect(setCatalogView).toHaveBeenCalledWith({ mode: "compact", collapsed: true });
+    expect(screen.queryByText("alpha")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+    expect(setCatalogView).toHaveBeenLastCalledWith({ mode: "compact", collapsed: false });
+    expect(screen.getByText("alpha")).toBeTruthy();
+  });
+
+  it("starts collapsed when the stored view is collapsed", () => {
+    setup([cluster(K1)], { view: { mode: "detailed", collapsed: true } });
+    expect(screen.queryByText("alpha")).toBeNull();
+    expect(screen.getByRole("button", { name: "Expand" })).toBeTruthy();
+  });
+
+  it("Connect navigates to /cluster/<key>", () => {
+    const { navigate } = setup([cluster(K1)]);
+    fireEvent.click(row("alpha").getByRole("button", { name: "Connect" }));
+    expect(navigate).toHaveBeenCalledWith(`/cluster/${K1}`);
+  });
+
+  it("cluster without a catalog entity shows unknown status and a disabled Connect", () => {
+    const { navigate } = setup([cluster(K1)], { phases: {} });
+    expect(row("alpha").getByText("unknown")).toBeTruthy();
+    const connect = row("alpha").getByRole("button", { name: "Connect" }) as HTMLButtonElement;
+    expect(connect.disabled).toBe(true);
+    fireEvent.click(connect);
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it("re-renders when the store changes", () => {
+    const { store } = setup([cluster(K1)], { phases: { [K1]: "disconnected", [K2]: "connected" } });
+    expect(screen.queryByText("beta")).toBeNull();
+    act(() => store.setClusters({ [K1]: cluster(K1), [K2]: cluster(K2, { name: "beta" }) }));
+    expect(row("beta").getByText("connected")).toBeTruthy();
+    act(() => store.setClusters({}));
+    expect(screen.getByText(/Sign in in Preferences → Azure AKS/)).toBeTruthy();
+  });
+});

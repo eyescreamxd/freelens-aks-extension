@@ -51,4 +51,31 @@ describe("AksRenderer.onActivate", () => {
     ]);
     ext.onDeactivate();
   });
+
+  it("adds the Azure block above the cluster table in the root frame", async () => {
+    frame.root = true;
+    vi.spyOn(Renderer.Catalog.catalogCategories, "getForGroupKind").mockReturnValue({
+      on: vi.fn(),
+      off: vi.fn(),
+    } as never);
+    const ext = new AksRenderer(undefined as never);
+    await ext.onActivate();
+    expect(ext.customCategoryViews).toEqual([
+      {
+        kind: "KubernetesCluster",
+        group: "entity.k8slens.dev",
+        priority: 10,
+        components: { View: expect.any(Function) },
+      },
+    ]);
+    ext.onDeactivate();
+  });
+
+  it("adds no Azure block in a cluster frame, but keeps the columns", async () => {
+    frame.root = false;
+    const ext = new AksRenderer(undefined as never);
+    await ext.onActivate();
+    expect(ext.customCategoryViews).toEqual([]);
+    expect(ext.additionalCategoryColumns).toHaveLength(3);
+  });
 });

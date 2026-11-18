@@ -2,7 +2,8 @@ import { Common, Renderer } from "@freelensapp/extensions";
 import { type AksStatus, IPC } from "../common/ipc";
 import { AksStore } from "../common/store";
 import { AzureSettingsView } from "./azure-settings";
-import { catalogColumns } from "./catalog-columns";
+import { CLUSTER_CATEGORY, catalogColumns } from "./catalog-columns";
+import { AzureCatalogView } from "./catalog-view";
 import { type AksClient, createClient } from "./client";
 import { registerContextMenu } from "./context-menu";
 import { ErrorBoundary } from "./error-boundary";
@@ -56,6 +57,25 @@ export default class AksRenderer extends Renderer.LensExtension {
     // The host activates the extension in every cluster frame too; the menu and notifications belong to the root
     // frame only, or each open cluster would repeat them.
     if (!isRootFrame()) return;
+
+    // Priority below 50 puts the block above the table.
+    this.customCategoryViews = [
+      {
+        ...CLUSTER_CATEGORY,
+        priority: 10,
+        components: {
+          View: () => (
+            <ErrorBoundary title="Azure clusters">
+              <AzureCatalogView
+                store={store}
+                entities={Renderer.Catalog.catalogEntities}
+                navigate={(path) => Renderer.Navigation.navigate(path)}
+              />
+            </ErrorBoundary>
+          ),
+        },
+      },
+    ];
 
     const notifier = createSignInNotifier((message) => Renderer.Component.Notifications.info(message));
     this.disposers.push(client.listen(IPC.statusChanged, (status) => notifier(status as AksStatus)));
