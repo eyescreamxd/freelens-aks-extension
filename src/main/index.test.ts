@@ -27,7 +27,7 @@ vi.mock("./uninstall", async (importOriginal) => ({
 /** Credentials whose `isAvailable` the test settles, counting the writes. */
 const creds = vi.hoisted(() => {
   const state = {
-    settle: (_available: boolean) => {},
+    settle: undefined as ((available: boolean) => void) | undefined,
     sets: 0,
     values: new Map<string, string>(),
     make(): CredentialsLike {
@@ -71,6 +71,7 @@ beforeEach(async () => {
   where.bundle = path.join(managedDir, "1.0.0-0123abcd", "dist");
   await mkdir(where.bundle, { recursive: true });
   await mkdir(folder, { recursive: true });
+  creds.settle = undefined;
   creds.sets = 0;
   creds.values.clear();
 });
@@ -103,14 +104,13 @@ describe("AksMain uninstall cleanup", () => {
     const ext = newExtension();
     const activation = ext.onActivate();
     await vi.waitFor(() => expect(creds.settle).toBeTypeOf("function"));
-    await settled(10);
     await populate();
     await rm(managedDir, { recursive: true, force: true });
 
     const deactivation = ext.onDeactivate();
     // Another activation (a reinstall) starts while this one is still settling.
     nextActivationEpoch();
-    creds.settle(false);
+    creds.settle?.(false);
     await deactivation;
     await activation;
     await settled(60);
@@ -118,5 +118,20 @@ describe("AksMain uninstall cleanup", () => {
     expect(existsSync(path.join(folder, "credentials.json"))).toBe(true);
     expect(await readdir(path.join(folder, "kubeconfigs"))).toEqual(["k.yaml"]);
     expect(existsSync(storeFile())).toBe(true);
+  });
+
+  it("writes nothing when deactivated while waiting for the credential store", async () => {
+    const ext = newExtension();
+    const activation = ext.onActivate();
+    await vi.waitFor(() => expect(creds.settle).toBeTypeOf("function"));
+
+    const deactivation = ext.onDeactivate();
+    creds.settle?.(true);
+    await deactivation;
+    await activation;
+
+    // No nonce stored, no helper installed.
+    expect(creds.sets).toBe(0);
+    expect(existsSync(path.join(folder, "bin"))).toBe(false);
   });
 });

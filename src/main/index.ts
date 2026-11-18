@@ -190,7 +190,10 @@ export default class AksMain extends Main.LensExtension {
           platform: process.platform,
         });
 
-        if (!(await secrets.isAvailable().catch(() => false))) {
+        const available = await secrets.isAvailable().catch(() => false);
+        // A keychain prompt can take long; once deactivated, nothing more is written (nonce, helper).
+        if (!alive()) return;
+        if (!available) {
           // No sign-in, no nonce, no server and no catalog: only the status, so the UI can explain why.
           const status: AksStatus = {
             storage: "unavailable",
