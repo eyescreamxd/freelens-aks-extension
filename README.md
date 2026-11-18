@@ -51,6 +51,23 @@ pnpm biome:check
 pnpm knip:check
 ```
 
+## Make targets
+
+The `Makefile` wraps the same scripts (GNU make; it uses `mise exec` when mise is installed).
+`make help` lists the targets:
+
+```sh
+make setup         # mise install, corepack, pnpm install --frozen-lockfile
+make build         # build dist/
+make test          # unit tests
+make verify        # build, test, type check, Biome and knip — what CI runs
+make pack          # installable tarball
+make secrets-scan  # acceptance: no secret material in the Freelens data folder
+```
+
+`make secrets-scan` scans the Freelens data folder of the current OS. Set `SCAN_DIRS` to scan
+other folders.
+
 ## License
 
 MIT
