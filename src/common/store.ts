@@ -27,6 +27,15 @@ export interface AksStoreModel {
 const countOf = (value: unknown): number =>
   typeof value === "object" && value !== null && !Array.isArray(value) ? Object.keys(value).length : 0;
 
+/**
+ * The infos of listed clusters. Discovery stores the info of a new cluster before the refresh stores the cluster, and
+ * the host syncs each change, so a model in between has infos of clusters it does not list yet: that is no failed check.
+ */
+const infosOfClusters = (value: unknown, clusters: Record<string, AksCluster>): number =>
+  typeof value === "object" && value !== null && !Array.isArray(value)
+    ? Object.keys(value).filter((key) => Object.hasOwn(clusters, key)).length
+    : 0;
+
 /** One warning for every kind of entry a load dropped, with counts only: the entries are the user's data. */
 function warnDropped(counts: Array<[what: string, stored: number, kept: number]>): void {
   const dropped = counts.filter(([, stored, kept]) => kept < stored);
@@ -73,7 +82,7 @@ export class AksStore extends Common.Store.ExtensionStore<AksStoreModel> {
     this.clusterInfo = toClusterInfo(data.clusterInfo, this.clusters);
     warnDropped([
       ["clusters", countOf(data.clusters), Object.keys(this.clusters).length],
-      ["cluster infos", countOf(data.clusterInfo), Object.keys(this.clusterInfo).length],
+      ["cluster infos", infosOfClusters(data.clusterInfo, this.clusters), Object.keys(this.clusterInfo).length],
     ]);
     this.lastRefresh = typeof data.lastRefresh === "string" ? data.lastRefresh : undefined;
   }

@@ -214,6 +214,17 @@ describe("AksStore load checks", () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
+  it("skips without a warning the info of a cluster not listed yet, which discovery stores before the refresh", () => {
+    const warn = vi.mocked(Common.logger.warn);
+    warn.mockClear();
+    const s = loaded({
+      clusters: { [KEY]: cluster(KEY) },
+      clusterInfo: { [KEY]: { endpoints: {}, error: "e" }, [OTHER]: { endpoints: {}, error: "e" } },
+    });
+    expect(Object.keys(s.clusterInfo)).toEqual([KEY]);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
   it("drops account order entries that are not strings", () => {
     expect(loaded({ accountOrder: ["a", 5, null, "b"] }).accountOrder).toEqual(["a", "b"]);
     expect(loaded({ accountOrder: "a" }).accountOrder).toEqual([]);
