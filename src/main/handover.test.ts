@@ -4,7 +4,11 @@ import { clearOccupant, gateWrites, hostChannel, isOccupant, takeOver } from "./
 
 afterEach(() => clearOccupant());
 
-const occupant = (deactivation?: Promise<void>) => ({ stop: vi.fn(async () => undefined), deactivation });
+const occupant = (deactivation?: Promise<void>) => ({
+  stop: vi.fn(async () => undefined),
+  seal: vi.fn(() => undefined),
+  deactivation,
+});
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe("takeOver", () => {
@@ -26,7 +30,7 @@ describe("takeOver", () => {
   });
 
   it("bounds the stop of a previous instance that never finishes stopping", async () => {
-    const stuck = { stop: () => new Promise<void>(() => undefined), deactivation: undefined };
+    const stuck = { stop: () => new Promise<void>(() => undefined), seal: () => undefined, deactivation: undefined };
     await takeOver(stuck, 100);
     const takeover = await takeOver(occupant(), 10);
     expect(takeover.mayRelease()).toBe(true);
@@ -75,6 +79,23 @@ describe("takeOver", () => {
   });
 });
 
+describe("takeOver sealing", () => {
+  it("seals a lost instance after stopping it", async () => {
+    const lost = occupant();
+    await takeOver(lost, 100);
+    await takeOver(occupant(), 100);
+    expect(lost.seal).toHaveBeenCalledTimes(1);
+    expect(lost.stop.mock.invocationCallOrder[0]).toBeLessThan(lost.seal.mock.invocationCallOrder[0]);
+  });
+
+  it("seals an instance whose deactivation overran the bound, before returning", async () => {
+    const stuck = occupant(new Promise<void>(() => undefined));
+    await takeOver(stuck, 100);
+    await takeOver(occupant(), 10);
+    expect(stuck.seal).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("hostChannel", () => {
   it("names a channel as the host does: a sha256 of the extension id, then the channel", () => {
     expect(hostChannel("freelens-aks-extension", "aks:status")).toMatch(/^extensions@[0-9a-f]{64}:aks:status$/);
@@ -88,6 +109,21 @@ describe("gateWrites", () => {
       this.order = order;
     }
   }
+
+  it("answers a closed async writer with a resolved promise, so callers can await or chain it", async () => {
+    const target = { write: vi.fn(async (value: string) => value) };
+    let open = false;
+    const gated = gateWrites(
+      target,
+      () => open,
+      ["write"],
+      () => Promise.resolve(undefined),
+    );
+    await expect(gated.write("x")).resolves.toBeUndefined();
+    expect(target.write).not.toHaveBeenCalled();
+    open = true;
+    await expect(gated.write("y")).resolves.toBe("y");
+  });
 
   it("reads through, and drops the writes once closed", () => {
     const store = new Store();

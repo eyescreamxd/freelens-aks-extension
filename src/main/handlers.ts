@@ -175,7 +175,9 @@ export function createHandlers(deps: HandlerDeps): AksHandlers {
               store.setClusters({});
               // Removal only: works without a nonce, which signOut has just deleted with all other secrets.
               await deps.catalog.clear();
-              deps.setNonce(await deps.secrets.rotateNonce());
+              // Undefined from a sealed instance, whose server has stopped.
+              const rotated: string | undefined = await deps.secrets.rotateNonce();
+              if (rotated !== undefined) deps.setNonce(rotated);
               await controller.cleanupOrphans();
               controller.update({ accounts: [] });
               return last;

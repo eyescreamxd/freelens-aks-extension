@@ -13,6 +13,8 @@ import { createHash } from "node:crypto";
 export interface Occupant {
   /** Stops serving at once and settles once what it ran has stopped; idempotent. */
   stop(): Promise<void>;
+  /** Closes its writes to the store and the secrets, which the next instance now owns; idempotent. */
+  seal(): void;
   /** Undefined until the host calls `onDeactivate`; then settles once `onDeactivate` has returned. */
   readonly deactivation: Promise<void> | undefined;
 }
@@ -59,12 +61,15 @@ export async function takeOver(next: Occupant, stopMs: number): Promise<Takeover
   const deactivation = previous.deactivation;
   if (deactivation === undefined) {
     await settleWithin(previous.stop(), stopMs);
+    // Also when its stop ran out of time: nothing it still runs may write after this one starts reading.
+    previous.seal();
     return { mayRelease: () => true };
   }
   let returned = false;
   // A macrotask later: the host runs the instance's disposers right after `onDeactivate` returns.
   void deactivation.then(() => setTimeout(() => (returned = true), 0));
   await settleWithin(deactivation, stopMs);
+  previous.seal();
   return { mayRelease: () => returned };
 }
 
@@ -143,16 +148,22 @@ export async function claimChannels(entries: Array<[string, ChannelHandler]>, de
 
 /**
  * A view of `target` whose `writers` do nothing once `isOpen` turns false: a late step of an instance that was taken
- * over must not write state the next instance now owns. Everything else reads through.
+ * over, or that outlived its drain, must not write state the next instance now owns. Everything else reads through.
  */
-export function gateWrites<T extends object>(target: T, isOpen: () => boolean, writers: ReadonlyArray<keyof T>): T {
+export function gateWrites<T extends object>(
+  target: T,
+  isOpen: () => boolean,
+  writers: ReadonlyArray<keyof T>,
+  /** What a closed writer returns: a resolved promise for an async one, which callers await or chain. */
+  closed: () => unknown = () => undefined,
+): T {
   return new Proxy(target, {
     get(obj, prop) {
       // The target as receiver: decorated accessors keep their values in private fields of the target.
       const value = Reflect.get(obj, prop, obj);
       if (typeof value !== "function") return value;
       if (writers.includes(prop as keyof T)) {
-        return (...args: unknown[]) => (isOpen() ? value.apply(obj, args) : undefined);
+        return (...args: unknown[]) => (isOpen() ? value.apply(obj, args) : closed());
       }
       return value.bind(obj);
     },

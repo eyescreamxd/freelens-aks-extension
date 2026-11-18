@@ -67,6 +67,9 @@ const CLAIM_STEP_MS = 250;
 const STOPPING = "The AKS connector is stopping";
 
 /** The store setters: a late step of an instance that was taken over must not reach them. */
+/** The secret store's writers, sealed like the store's. */
+const SECRET_WRITERS = ["writeMsalCache", "setAdmin", "deleteAdmin", "rotateNonce", "clearAll"] as const;
+
 const STORE_WRITERS = [
   "setClientId",
   "setClusters",
@@ -128,8 +131,11 @@ export default class AksMain extends Main.LensExtension {
   /** Set when activation found this build replaced on disk: the instance then runs nothing. */
   private superseded = false;
   /** What the next instance sees of this one; see `handover.ts`. */
-  private readonly occupant: { stop(): Promise<void>; deactivation: Promise<void> | undefined } = {
+  /** Closes the current activation's writes to the store and the secrets; see `stopServing`. */
+  private seal: (() => void) | undefined;
+  private readonly occupant: Occupant & { deactivation: Promise<void> | undefined } = {
     stop: () => this.stopServing(),
+    seal: () => this.seal?.(),
     deactivation: undefined,
   };
 
@@ -158,6 +164,13 @@ export default class AksMain extends Main.LensExtension {
    * nothing.
    */
   private async activateServices(alive: () => boolean): Promise<void> {
+    // Open until this activation's work has drained (or a successor took over): a sign-out the drain waits for still
+    // writes, a browser sign-in that completes later does not.
+    let sealed = false;
+    const writable = (): boolean => !sealed;
+    this.seal = () => {
+      sealed = true;
+    };
     // A class per activation: the host keeps one `Main.Ipc` per class, and resets it with the disposers of the
     // instance that created it, which may be an earlier instance still being torn down.
     class AksIpc extends Main.Ipc {}
@@ -170,7 +183,7 @@ export default class AksMain extends Main.LensExtension {
     let source: AksStatus["storageSource"];
     // Before anything is read or written: a previous instance still running (lost by the host, or being deactivated)
     // has stopped by the time this returns, or ran out of time to.
-    const takeover: Takeover = await takeOver(this.occupant as Occupant, DRAIN_MS);
+    const takeover: Takeover = await takeOver(this.occupant, DRAIN_MS);
 
     await guardActivation(
       {
@@ -213,7 +226,7 @@ export default class AksMain extends Main.LensExtension {
         });
         const shared = AksStore.getInstanceOrCreate<AksStore>();
         shared.loadExtension(this);
-        const store = gateWrites(shared, alive, STORE_WRITERS);
+        const store = gateWrites(shared, writable, STORE_WRITERS);
         let controllerRef: AksController | undefined;
         let recovered = false;
 
@@ -234,7 +247,9 @@ export default class AksMain extends Main.LensExtension {
         });
         source = resolvedCredentials.source;
         const secrets = new SecretStore(resolvedCredentials.credentials);
+        // The uninstall wipe uses the store itself, which must still clear after the seal.
         this.secrets = secrets;
+        const liveSecrets = gateWrites(secrets, writable, SECRET_WRITERS, () => Promise.resolve(undefined));
         const helperPath = path.join(folder, "bin", HELPER_FILE);
         // The command every kubeconfig's exec runs, and the one the helper self-test runs.
         const execCommand = execCommandFor({
@@ -283,7 +298,7 @@ export default class AksMain extends Main.LensExtension {
         const auth = new AuthService({
           networkClient: createMsalNetworkClient(fetch),
           clientId: resolved.clientId,
-          secrets,
+          secrets: liveSecrets,
           openBrowser: openInBrowser,
           getOrder: () => store.accountOrder,
           setOrder: (ids) => store.setAccountOrder(ids),
@@ -341,7 +356,7 @@ export default class AksMain extends Main.LensExtension {
         const broker = new CredentialBroker({
           auth,
           armFor,
-          secrets,
+          secrets: liveSecrets,
           getCluster,
           getOverrides,
           getInfo,
@@ -355,7 +370,7 @@ export default class AksMain extends Main.LensExtension {
             discovery,
             broker,
             catalog,
-            secrets,
+            secrets: liveSecrets,
             store,
             setNonce: (next) => {
               nonce = next;
@@ -404,7 +419,7 @@ export default class AksMain extends Main.LensExtension {
             return;
           }
           // The catalog apply below rewrites the kubeconfigs with the new nonce's keys.
-          const secured = await rotateIfReassigned(opened, nonce, () => secrets.rotateNonce());
+          const secured = await rotateIfReassigned(opened, nonce, () => liveSecrets.rotateNonce());
           if ("error" in secured) {
             // Fails closed: no server, no endpoint; the catalog apply fails as for any endpoint that did not start.
             Common.logger.warn(`[AKS-CONNECTOR]: ${secured.error}`);
@@ -477,17 +492,22 @@ export default class AksMain extends Main.LensExtension {
     this.disposeStatus = undefined;
     if (this.catalogAdded) this.removeCatalogSource(CATALOG_SOURCE);
     this.catalogAdded = false;
-    await deactivateServices({
-      activation: this.activation,
-      take: () => {
-        const taken = { services: this.services, server: this.server };
-        this.services = undefined;
-        this.server = undefined;
-        return taken;
-      },
-      deadlineMs: DRAIN_MS,
-      log: (message) => Common.logger.warn(message),
-    });
+    try {
+      await deactivateServices({
+        activation: this.activation,
+        take: () => {
+          const taken = { services: this.services, server: this.server };
+          this.services = undefined;
+          this.server = undefined;
+          return taken;
+        },
+        deadlineMs: DRAIN_MS,
+        log: (message) => Common.logger.warn(message),
+      });
+    } finally {
+      // What still runs after the drain (a browser sign-in completing late, say) writes nothing any more.
+      this.seal?.();
+    }
   }
 
   /** `<userData>/extensions/<name>`, which an uninstall deletes; undefined for an install from a folder. */

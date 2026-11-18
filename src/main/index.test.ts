@@ -50,6 +50,45 @@ vi.mock("./self-test", async (importOriginal) => {
   };
 });
 
+// An AuthService the test drives: its sign-in and sign-out wait for `hold`, and the sign-in writes the MSAL cache
+// through the secrets it was given, as MSAL's cache plugin does.
+const fakeAuth = vi.hoisted(() => ({
+  accounts: [] as Array<{ accountId: string; username: string; homeTenantId: string }>,
+  hold: undefined as Promise<void> | undefined,
+}));
+vi.mock("./auth", async (importOriginal) => {
+  const original = await importOriginal<typeof import("./auth")>();
+  class FakeAuthService {
+    constructor(
+      private readonly deps: {
+        getOrder(): string[];
+        setOrder(ids: string[]): void;
+        secrets: { writeMsalCache(serialized: string): Promise<void> };
+      },
+    ) {}
+    async accounts() {
+      return fakeAuth.accounts;
+    }
+    async getToken(_scope: string, accountId: string, tenantId?: string): Promise<never> {
+      throw new original.NeedsSignInError({ accountId, tenantId });
+    }
+    async addAccount() {
+      await fakeAuth.hold;
+      await this.deps.secrets.writeMsalCache("late");
+      return { accountId: "late.t", username: "late@example", homeTenantId: "t" };
+    }
+    async signInTenant() {
+      return undefined;
+    }
+    async signOut(accountId: string) {
+      await fakeAuth.hold;
+      this.deps.setOrder(this.deps.getOrder().filter((id) => id !== accountId));
+      return { last: true };
+    }
+  }
+  return { ...original, AuthService: FakeAuthService };
+});
+
 /** Credentials whose `isAvailable` the test settles, counting the writes. */
 const creds = vi.hoisted(() => {
   const state = {
@@ -349,5 +388,85 @@ describe("AksMain reinstalled while it runs", () => {
     const current = newExtension();
     await activate(current);
     expect(statusHandler()?.owner).toBe(current);
+  });
+});
+
+describe("AksMain writes around a deactivation", () => {
+  const ACCOUNT = { accountId: "a.t", username: "a@example", homeTenantId: "t" };
+
+  beforeEach(() => {
+    fakeAuth.accounts = [ACCOUNT];
+    fakeAuth.hold = undefined;
+    // No network: ARM and Entra calls fail at once.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        throw new Error("no network in tests");
+      }),
+    );
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  /** Activates with the credential store available, up to the catalog. */
+  async function activateAvailable(ext: InstanceType<typeof AksMain>): Promise<void> {
+    creds.settle = undefined;
+    const activation = ext.onActivate();
+    await vi.waitFor(() => expect(creds.settle).toBeTypeOf("function"));
+    settleAvailable(true);
+    await activation;
+  }
+
+  const handlerOf = (channel: string) =>
+    [...ipcHandlers.entries()].find(([name]) => name.endsWith(`:${channel}`))?.[1].handler;
+
+  const holdAuth = (): (() => void) => {
+    let release: () => void = () => undefined;
+    fakeAuth.hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return release;
+  };
+
+  it("keeps the store writes of a sign-out the deactivation waits for", async () => {
+    const order = vi.spyOn(AksStore.prototype, "setAccountOrder");
+    const clusters = vi.spyOn(AksStore.prototype, "setClusters");
+    const ext = newExtension();
+    await activateAvailable(ext);
+    order.mockClear();
+    clusters.mockClear();
+
+    const release = holdAuth();
+    const signOut = handlerOf(IPC.signOut)?.({}, ACCOUNT.accountId);
+    await settled(20);
+    const deactivation = ext.onDeactivate();
+    await settled(20);
+    release();
+    await expect(signOut).resolves.toMatchObject({ ok: true });
+    await deactivation;
+
+    expect(order).toHaveBeenCalledWith([]);
+    expect(clusters).toHaveBeenCalledWith({});
+  });
+
+  it("writes no secret for a browser sign-in that finishes after the deactivation", async () => {
+    const ext = newExtension();
+    await activateAvailable(ext);
+
+    const release = holdAuth();
+    const adding = handlerOf(IPC.addAccount)?.({});
+    await settled(20);
+    await ext.onDeactivate();
+    const sets = creds.sets;
+    const stored = new Map(creds.values);
+    release();
+    await adding;
+    await settled(20);
+
+    expect(creds.sets).toBe(sets);
+    expect(creds.values).toEqual(stored);
   });
 });
