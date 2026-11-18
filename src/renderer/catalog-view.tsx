@@ -62,16 +62,20 @@ function ClusterRow({
   const { key, cluster, info } = item;
   const name = cluster.name || key;
   const status = statusOf(entities, key);
+  const notRunning = cluster.powerState !== "Running";
   return (
     <li aria-label={name}>
       <div style={rowStyle}>
         <span>{name}</span>
         <span style={STATUS_STYLE[status]}>{status}</span>
+        {notRunning && <span style={warningStyle}>{cluster.powerState}</span>}
         {/* Without an entity (or with a phase this code does not know) the host may have no cluster to open; a deleting
             one is going away. */}
         <Button
           label="Connect"
           disabled={status === "unknown" || status === "deleting"}
+          // The power state is a snapshot from the last refresh, so it only explains, never blocks.
+          title={notRunning ? `The cluster is ${cluster.powerState} in Azure` : undefined}
           onClick={() => navigate(`/cluster/${key}`)}
         />
       </div>

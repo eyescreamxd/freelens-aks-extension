@@ -68,16 +68,15 @@ function KubeObjectListLayout({ store, renderTableContents }: KubeObjectListLayo
   );
 }
 
-interface ButtonStubProps {
+interface ButtonStubProps extends Record<string, unknown> {
   label?: React.ReactNode;
   children?: React.ReactNode;
-  disabled?: boolean;
-  onClick?: () => void;
 }
 
-// The host's button renders `label` or its children in a `<button>`.
-function Button({ label, children, disabled, onClick }: ButtonStubProps) {
-  return React.createElement("button", { type: "button", disabled, onClick }, label ?? children);
+// The host's button renders `label` or its children in a `<button>`, and
+// passes its other props (`disabled`, `onClick`, `title`, `aria-*`) to it.
+function Button({ label, children, ...rest }: ButtonStubProps) {
+  return React.createElement("button", { type: "button", ...rest }, label ?? children);
 }
 
 export const Renderer = {

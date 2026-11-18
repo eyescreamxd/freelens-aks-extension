@@ -85,6 +85,15 @@ describe("AzureCatalogView", () => {
     expect(screen.queryByText("westeurope")).toBeNull();
   });
 
+  it("compact view shows a power state other than Running and keeps Connect enabled", () => {
+    setup([cluster(K1, { powerState: "Stopped" }), cluster(K2, { name: "beta" })]);
+    expect(row("alpha").getByText("Stopped")).toBeTruthy();
+    const connect = row("alpha").getByRole("button", { name: "Connect" }) as HTMLButtonElement;
+    expect(connect.disabled).toBe(false);
+    expect(connect.title).toBe("The cluster is Stopped in Azure");
+    expect(row("beta").queryByText("Running")).toBeNull();
+  });
+
   it("labels a tenant and subscription without names by their IDs", () => {
     setup([cluster(K1, { tenantName: "", subscriptionName: "" })]);
     expect(screen.getByText(T1)).toBeTruthy();
