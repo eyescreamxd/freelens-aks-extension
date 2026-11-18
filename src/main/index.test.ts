@@ -3,7 +3,9 @@ import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { IPC } from "../common/ipc";
 import { AksStore } from "../common/store";
+import { clearOccupant } from "./handover";
 import { nextActivationEpoch } from "./uninstall";
 
 import type { CredentialsLike } from "./secret-store";
@@ -11,8 +13,18 @@ import type { CredentialsLike } from "./secret-store";
 // The paths the extension derives: Freelens's user data folder and the directory of the main bundle.
 const where = vi.hoisted(() => ({ userData: "", bundle: "" }));
 
+// Electron's handlers, by channel; the stub of `Main.Ipc` registers into the same map.
+const ipcHandlers = vi.hoisted(
+  () =>
+    ((globalThis as Record<symbol, unknown>)[Symbol.for("aks-test.ipcMain")] ??= new Map()) as Map<
+      string,
+      { owner: unknown; handler: (event: unknown, ...args: unknown[]) => Promise<unknown> }
+    >,
+);
+
 vi.mock("electron", () => ({
   app: { getPath: (name: string) => (name === "userData" ? where.userData : "") },
+  ipcMain: { removeHandler: (channel: string) => void ipcHandlers.delete(channel) },
   safeStorage: {},
   shell: { openExternal: async () => undefined },
 }));
@@ -24,6 +36,19 @@ vi.mock("./uninstall", async (importOriginal) => ({
   UNINSTALL_WINDOW_MS: 20,
   UNINSTALL_IDLE_CHECK_MS: 10,
 }));
+
+// A helper install the test can hold up, to keep an activation running past its binding.
+const helper = vi.hoisted(() => ({ hold: undefined as Promise<void> | undefined }));
+vi.mock("./self-test", async (importOriginal) => {
+  const original = await importOriginal<typeof import("./self-test")>();
+  return {
+    ...original,
+    installHelper: async (src: string, dest: string) => {
+      await helper.hold;
+      return original.installHelper(src, dest);
+    },
+  };
+});
 
 /** Credentials whose `isAvailable` the test settles, counting the writes. */
 const creds = vi.hoisted(() => {
@@ -80,6 +105,8 @@ beforeEach(async () => {
 afterEach(async () => {
   // Ends every uninstall check a test left running.
   nextActivationEpoch();
+  ipcHandlers.clear();
+  clearOccupant();
   await rm(userData, { recursive: true, force: true });
 });
 
@@ -205,5 +232,88 @@ describe("AksMain uninstall cleanup", () => {
     await settled(60);
     expect(existsSync(path.join(folder, "kubeconfigs"))).toBe(true);
     expect(existsSync(storeFile())).toBe(true);
+  });
+});
+
+describe("AksMain reinstalled while it runs", () => {
+  /** Activates with the credential store unavailable, the path that binds status-only handlers. */
+  async function activate(ext: InstanceType<typeof AksMain>): Promise<void> {
+    creds.settle = undefined;
+    const activation = ext.onActivate();
+    await vi.waitFor(() => expect(creds.settle).toBeTypeOf("function"));
+    settleAvailable(false);
+    await activation;
+  }
+
+  const statusHandler = () => [...ipcHandlers.entries()].find(([channel]) => channel.endsWith(`:${IPC.status}`))?.[1];
+
+  /** What the host does after `onDeactivate` returns: removes, by name, every channel the instance registered. */
+  async function hostDeactivate(ext: InstanceType<typeof AksMain>): Promise<void> {
+    const names = [...ipcHandlers.entries()].filter(([, entry]) => entry.owner === ext).map(([name]) => name);
+    await ext.onDeactivate();
+    for (const name of names) ipcHandlers.delete(name);
+  }
+
+  it("takes over the channels of a previous instance the host never deactivated", async () => {
+    const stale = newExtension();
+    await activate(stale);
+    const staleStatus = statusHandler();
+    expect(staleStatus?.owner).toBe(stale);
+
+    // The host removed the stale instance while it was activating, so it never deactivates it.
+    const current = newExtension();
+    await activate(current);
+
+    expect(statusHandler()?.owner).toBe(current);
+    expect(ipcHandlers.size).toBe(8);
+    // The stale instance answers nothing any more, through a handler someone may still hold.
+    await expect(staleStatus?.handler({})).resolves.toEqual({ ok: false, error: "The AKS connector is stopping" });
+    await expect(statusHandler()?.handler({})).resolves.toMatchObject({ ok: true });
+  });
+
+  it("waits for a previous instance the host is deactivating, so its teardown does not remove the new handlers", async () => {
+    // The old instance is still installing its helper, after binding, so its deactivation waits for that.
+    let release: () => void = () => undefined;
+    helper.hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const old = newExtension();
+    creds.settle = undefined;
+    const oldActivation = old.onActivate();
+    await vi.waitFor(() => expect(creds.settle).toBeTypeOf("function"));
+    settleAvailable(false);
+    await vi.waitFor(() => expect(ipcHandlers.size).toBe(8));
+
+    // The host loads the new build without waiting for the old one's teardown.
+    const teardown = hostDeactivate(old);
+    helper.hold = undefined;
+    const current = newExtension();
+    const activation = activate(current);
+    await settled(50);
+    release();
+    await Promise.all([teardown, oldActivation, activation]);
+
+    expect(ipcHandlers.size).toBe(8);
+    expect(statusHandler()?.owner).toBe(current);
+  });
+
+  it("does not start a build whose files were replaced, and the new build then starts", async () => {
+    const first = newExtension();
+    await activate(first);
+    await hostDeactivate(first);
+    const oldBundle = where.bundle;
+    // The host deleted the superseded build, then enabled it again from memory before swapping in the new one.
+    await rm(path.dirname(oldBundle), { recursive: true, force: true });
+    const stale = newExtension();
+    await stale.onActivate();
+    expect(ipcHandlers.size).toBe(0);
+    expect(existsSync(path.join(folder, "bin"))).toBe(false);
+    await stale.onDeactivate();
+
+    where.bundle = path.join(managedDir, "1.0.0-4567cdef", "dist");
+    await mkdir(where.bundle, { recursive: true });
+    const current = newExtension();
+    await activate(current);
+    expect(statusHandler()?.owner).toBe(current);
   });
 });

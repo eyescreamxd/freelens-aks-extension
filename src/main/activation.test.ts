@@ -14,6 +14,15 @@ function harness() {
   return { bound, handle, broadcast, log };
 }
 
+const status = (): AksStatus => ({
+  storage: "available",
+  helper: "ok",
+  endpoint: "ok",
+  accounts: [],
+  refreshing: false,
+  signingIn: false,
+});
+
 describe("guardActivation", () => {
   it("binds status-only handlers with the error when setup throws before binding", async () => {
     const h = harness();
@@ -50,7 +59,7 @@ describe("guardActivation", () => {
       signingIn: false,
     };
     await guardActivation({ handle: h.handle, broadcast: h.broadcast, log: h.log }, async (bind) => {
-      bind(createUnavailableHandlers(() => status));
+      await bind(createUnavailableHandlers(() => status));
       throw new Error("late");
     });
     expect(h.handle).toHaveBeenCalledTimes(8);
@@ -75,7 +84,7 @@ describe("guardActivation", () => {
       async (bind) => {
         // A keychain prompt outlasts the deactivation deadline; the host has already disposed of the IPC.
         active = false;
-        bind(createUnavailableHandlers(() => status));
+        await bind(createUnavailableHandlers(() => status));
         reachedAfterBind = true;
       },
     );
@@ -96,6 +105,62 @@ describe("guardActivation", () => {
     );
     expect(h.handle).not.toHaveBeenCalled();
     expect(h.broadcast).not.toHaveBeenCalled();
+  });
+
+  it("waits for a channel a previous instance still holds, then binds", async () => {
+    const h = harness();
+    h.bound.set(IPC.refresh, async () => "previous");
+    let clock = 0;
+    const sleep = vi.fn(async (ms: number) => {
+      clock += ms;
+      // The previous instance's teardown removes its handler meanwhile.
+      if (clock >= 500) h.bound.delete(IPC.refresh);
+    });
+    await guardActivation(
+      {
+        handle: h.handle,
+        broadcast: h.broadcast,
+        log: h.log,
+        claim: { deadlineMs: 5000, stepMs: 250, sleep, now: () => clock },
+      },
+      async (bind) => bind(createUnavailableHandlers(() => status())),
+    );
+    expect(h.bound.size).toBe(8);
+    await expect(h.bound.get(IPC.refresh)?.({})).resolves.not.toBe("previous");
+    expect(sleep).toHaveBeenCalledTimes(2);
+    expect(h.log).not.toHaveBeenCalled();
+  });
+
+  it("releases a channel the previous instance will never release itself", async () => {
+    const h = harness();
+    h.bound.set(IPC.status, async () => "previous");
+    const release = vi.fn((channel: string) => h.bound.delete(channel));
+    await guardActivation(
+      { handle: h.handle, broadcast: h.broadcast, log: h.log, claim: { deadlineMs: 5000, stepMs: 250, release } },
+      async (bind) => bind(createUnavailableHandlers(() => status())),
+    );
+    expect(release).toHaveBeenCalledWith(IPC.status);
+    expect(h.bound.size).toBe(8);
+  });
+
+  it("rejects and reports the error when a channel stays held past the deadline", async () => {
+    const h = harness();
+    h.bound.set(IPC.status, async () => "previous");
+    let clock = 0;
+    const activation = guardActivation(
+      {
+        handle: h.handle,
+        broadcast: h.broadcast,
+        log: h.log,
+        claim: { deadlineMs: 1000, stepMs: 250, sleep: async (ms) => void (clock += ms), now: () => clock },
+      },
+      async (bind) => bind(createUnavailableHandlers(() => status())),
+    );
+    await expect(activation).rejects.toThrow(/still held by a previous instance/);
+    expect(h.broadcast).toHaveBeenCalledWith(
+      expect.objectContaining({ error: expect.stringContaining("still held by a previous instance") }),
+    );
+    expect(h.log).toHaveBeenCalledWith(expect.stringContaining("activation failed"));
   });
 
   it("resolves quietly when setup succeeds", async () => {
@@ -139,12 +204,22 @@ describe("deactivateServices", () => {
     };
   }
 
+  /** Hands over once, as the real `take` does: it forgets what it handed over. */
+  const once = <T>(value: T) => {
+    let taken = false;
+    return () => {
+      if (taken) return {};
+      taken = true;
+      return value;
+    };
+  };
+
   it("stops everything in order once activation settled", async () => {
     const calls: string[] = [];
     const log = vi.fn();
     await deactivateServices({
       activation: Promise.resolve(),
-      take: () => ({ services: services(calls), server: { stop: async () => void calls.push("stop") } }),
+      take: once({ services: services(calls), server: { stop: async () => void calls.push("stop") } }),
       deadlineMs: 1000,
       log,
     });
@@ -160,7 +235,7 @@ describe("deactivateServices", () => {
       let settled = false;
       const pending = deactivateServices({
         activation: Promise.resolve(),
-        take: () => ({ services: services(calls), server: { stop: () => new Promise<void>(() => undefined) } }),
+        take: once({ services: services(calls), server: { stop: () => new Promise<void>(() => undefined) } }),
         deadlineMs: 8000,
         log,
       }).then(() => {
@@ -175,20 +250,28 @@ describe("deactivateServices", () => {
     }
   });
 
-  it("reads the services only after the activation settled or ran out of time", async () => {
+  it("stops what is running before waiting for the activation, and what it hands over after", async () => {
     const calls: string[] = [];
     let finish!: () => void;
     const activation = new Promise<void>((resolve) => {
       finish = resolve;
     });
-    const take = vi.fn(() => ({ services: services(calls) }));
+    const handed: Array<ReturnType<typeof services>> = [services(calls)];
+    const take = vi.fn(() => {
+      const next = handed.shift();
+      return next ? { services: next, server: { stop: async () => void calls.push("stop") } } : {};
+    });
     const pending = deactivateServices({ activation, take, deadlineMs: 1000, log: vi.fn() });
     await new Promise((r) => setTimeout(r, 5));
-    expect(take).not.toHaveBeenCalled();
+    // Stopped before the activation settled.
+    expect(calls.slice(0, 3)).toEqual(["dispose", "invalidateAll", "stop"]);
+    // The activation hands over a late server meanwhile.
+    const late: string[] = [];
+    handed.push(services(late));
     finish();
     await pending;
-    expect(take).toHaveBeenCalledTimes(1);
-    expect(calls[0]).toBe("dispose");
+    expect(take).toHaveBeenCalledTimes(2);
+    expect(late).toEqual(["dispose", "invalidateAll", "exclusive", "catalog.drain", "secrets.drain"]);
   });
 });
 

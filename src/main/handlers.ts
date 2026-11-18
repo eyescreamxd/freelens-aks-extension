@@ -248,14 +248,18 @@ export function createUnavailableHandlers(status: () => AksStatus, reason: strin
 
 export type Handle = (channel: string, handler: (event: unknown, ...args: unknown[]) => Promise<unknown>) => void;
 
-/** Registers every request channel of `IPC` (all but the `statusChanged` broadcast) with `handle`. */
-export function bindHandlers(handle: Handle, handlers: AksHandlers): void {
-  handle(IPC.status, () => handlers.status());
-  handle(IPC.addAccount, () => handlers.addAccount());
-  handle(IPC.signInTenant, (_event, accountId, tenantId) => handlers.signInTenant(accountId, tenantId));
-  handle(IPC.signOut, (_event, accountId) => handlers.signOut(accountId));
-  handle(IPC.refresh, () => handlers.refresh());
-  handle(IPC.refreshCluster, (_event, clusterKey) => handlers.refreshCluster(clusterKey));
-  handle(IPC.resetAdmin, (_event, clusterKey) => handlers.resetAdmin(clusterKey));
-  handle(IPC.setOverrides, (_event, clusterKey, overrides) => handlers.setOverrides(clusterKey, overrides));
+/** Every request channel of `IPC` (all but the `statusChanged` broadcast) with the handler that answers it. */
+export function handlerEntries(
+  handlers: AksHandlers,
+): Array<[string, (event: unknown, ...args: unknown[]) => Promise<unknown>]> {
+  return [
+    [IPC.status, () => handlers.status()],
+    [IPC.addAccount, () => handlers.addAccount()],
+    [IPC.signInTenant, (_event, accountId, tenantId) => handlers.signInTenant(accountId, tenantId)],
+    [IPC.signOut, (_event, accountId) => handlers.signOut(accountId)],
+    [IPC.refresh, () => handlers.refresh()],
+    [IPC.refreshCluster, (_event, clusterKey) => handlers.refreshCluster(clusterKey)],
+    [IPC.resetAdmin, (_event, clusterKey) => handlers.resetAdmin(clusterKey)],
+    [IPC.setOverrides, (_event, clusterKey, overrides) => handlers.setOverrides(clusterKey, overrides)],
+  ];
 }

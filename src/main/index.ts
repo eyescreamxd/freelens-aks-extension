@@ -3,7 +3,7 @@ import { statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Common, Main } from "@freelensapp/extensions";
-import { app, safeStorage, shell } from "electron";
+import { app, ipcMain, safeStorage, shell } from "electron";
 import { type AksStatus, IPC } from "../common/ipc";
 import { clampConcurrency, resolveClientId } from "../common/model";
 import { AksStore, STORE_CONFIG_NAME } from "../common/store";
@@ -18,6 +18,7 @@ import { DiscoveryService } from "./discovery";
 import { openEndpoint, rotateIfReassigned } from "./endpoint";
 import { execCommandFor } from "./exec-command";
 import { createHandlers, createUnavailableHandlers } from "./handlers";
+import { gateWrites, hostChannel, type Occupant, type Takeover, takeOver } from "./handover";
 import { HelperServer, prepareEndpointDir } from "./helper-server";
 import { createMsalNetworkClient, hostFetch } from "./http";
 import { bundleDir } from "./install-paths";
@@ -59,7 +60,22 @@ const DRAIN_MS = 8_000;
 /** The helper bundle: `.mjs`, so Node runs it as ESM without relying on module syntax detection. */
 const HELPER_FILE = "helper.mjs";
 
-class AksIpc extends Main.Ipc {}
+/** How long a new activation waits for a previous instance to let go of the IPC channels: past its drain. */
+const CLAIM_MS = DRAIN_MS + 7_000;
+const CLAIM_STEP_MS = 250;
+
+const STOPPING = "The AKS connector is stopping";
+
+/** The store setters: a late step of an instance that was taken over must not reach them. */
+const STORE_WRITERS = [
+  "setClientId",
+  "setClusters",
+  "setInfo",
+  "setOverrides",
+  "setAccountOrder",
+  "setEndpointId",
+  "setLastRefresh",
+] as const;
 
 const CATALOG_SOURCE = "clusters";
 
@@ -109,10 +125,26 @@ export default class AksMain extends Main.LensExtension {
   private secrets: SecretStore | undefined;
   /** At most one uninstall cleanup per instance. */
   private wiping: Promise<void> | undefined;
+  /** Set when activation found this build replaced on disk: the instance then runs nothing. */
+  private superseded = false;
+  /** What the next instance sees of this one; see `handover.ts`. */
+  private readonly occupant: { stop(): Promise<void>; deactivation: Promise<void> | undefined } = {
+    stop: () => this.stopServing(),
+    deactivation: undefined,
+  };
 
-  onActivate(): Promise<void> {
+  async onActivate(): Promise<void> {
+    // Freelens re-enables a superseded build for a moment when the extension is reinstalled while it runs, after
+    // deleting that build: the module is still in memory, its files are gone. The new build activates right after.
+    if (this.managedDir() !== undefined && !(await installPresence(bundleDir())())) {
+      this.superseded = true;
+      Common.logger.info(`${LOG}: not starting a build that was replaced on disk; the new build starts instead`);
+      return;
+    }
+    this.superseded = false;
     nextActivationEpoch();
     this.active = true;
+    this.occupant.deactivation = undefined;
     const id = ++this.activations;
     const run = this.activateServices(() => this.active && this.activations === id);
     this.activation = run;
@@ -120,14 +152,24 @@ export default class AksMain extends Main.LensExtension {
   }
 
   /**
-   * Never rejects: whatever fails, the IPC handlers are registered and the status says what went wrong. `alive` turns
-   * false on deactivation; a setup still running then (a keychain prompt, say) binds nothing and starts nothing.
+   * Rejects only when a previous instance keeps the IPC channels past the claim deadline (see `handover.ts`);
+   * otherwise, whatever fails, the IPC handlers are registered and the status says what went wrong. `alive` turns
+   * false on deactivation or takeover; a setup still running then (a keychain prompt, say) binds nothing and starts
+   * nothing.
    */
   private async activateServices(alive: () => boolean): Promise<void> {
+    // A class per activation: the host keeps one `Main.Ipc` per class, and resets it with the disposers of the
+    // instance that created it, which may be an earlier instance still being torn down.
+    class AksIpc extends Main.Ipc {}
     const ipc = AksIpc.createInstance(this);
+    // An instance that stopped answers nothing more, even before the host removes its handlers.
     const handle = (channel: string, handler: (event: unknown, ...args: unknown[]) => Promise<unknown>): void =>
-      ipc.handle(channel, handler);
+      ipc.handle(channel, (event: unknown, ...args: unknown[]) =>
+        alive() ? handler(event, ...args) : Promise.resolve({ ok: false, error: STOPPING }),
+      );
     let source: AksStatus["storageSource"];
+    // Before anything is read or written: a previous instance still running stops serving and writing here.
+    const takeover: Takeover = await takeOver(this.occupant as Occupant, DRAIN_MS);
 
     await guardActivation(
       {
@@ -136,6 +178,15 @@ export default class AksMain extends Main.LensExtension {
         log: (message) => Common.logger.warn(message),
         source: () => source,
         isActive: alive,
+        claim: {
+          deadlineMs: CLAIM_MS,
+          stepMs: CLAIM_STEP_MS,
+          release: (channel) => {
+            if (!takeover.mayRelease()) return false;
+            ipcMain.removeHandler(hostChannel(this.id, channel));
+            return true;
+          },
+        },
       },
       async (bind) => {
         const folder = await this.getExtensionFileFolder();
@@ -159,8 +210,9 @@ export default class AksMain extends Main.LensExtension {
           },
           log,
         });
-        const store = AksStore.getInstanceOrCreate<AksStore>();
-        store.loadExtension(this);
+        const shared = AksStore.getInstanceOrCreate<AksStore>();
+        shared.loadExtension(this);
+        const store = gateWrites(shared, alive, STORE_WRITERS);
         let controllerRef: AksController | undefined;
         let recovered = false;
 
@@ -213,7 +265,7 @@ export default class AksMain extends Main.LensExtension {
             refreshing: false,
             signingIn: false,
           };
-          bind(createUnavailableHandlers(() => status));
+          await bind(createUnavailableHandlers(() => status));
           status.helper = await prepareHelper(helperPath, execCommand);
           ipc.broadcast(IPC.statusChanged, status);
           return;
@@ -295,7 +347,7 @@ export default class AksMain extends Main.LensExtension {
           onNeedsSignIn: (accountId, tenantId) => controller.markNeedsSignIn(accountId, tenantId),
           needsSignIn: (accountId, tenantId) => controller.needsSignIn(accountId, tenantId),
         });
-        bind(
+        await bind(
           createHandlers({
             controller,
             auth,
@@ -396,11 +448,34 @@ export default class AksMain extends Main.LensExtension {
   }
 
   async onDeactivate(): Promise<void> {
+    if (this.superseded) return;
     // Read before the drain: an activation that starts meanwhile (a reinstall) must end the uninstall check.
     const epoch = activationEpoch();
+    let done: () => void = () => undefined;
+    this.occupant.deactivation = new Promise<void>((resolve) => {
+      done = resolve;
+    });
+    try {
+      await this.stopServing();
+    } finally {
+      // Settles before the host's disposers run, which follow this return.
+      done();
+    }
+    // The host removes the IPC handlers with its disposers right after this. Kubeconfig files stay, so connected
+    // clusters survive a reload; only an uninstall removes them.
+    this.watchForUninstall(epoch);
+  }
+
+  /**
+   * Stops everything this instance runs: its handlers answer nothing more and the catalog source goes at once, then
+   * the services stop and drain within `DRAIN_MS`. On deactivation, and when a newer instance takes over from this one.
+   */
+  private async stopServing(): Promise<void> {
     this.active = false;
     this.disposeStatus?.();
     this.disposeStatus = undefined;
+    if (this.catalogAdded) this.removeCatalogSource(CATALOG_SOURCE);
+    this.catalogAdded = false;
     await deactivateServices({
       activation: this.activation,
       take: () => {
@@ -412,11 +487,6 @@ export default class AksMain extends Main.LensExtension {
       deadlineMs: DRAIN_MS,
       log: (message) => Common.logger.warn(message),
     });
-    if (this.catalogAdded) this.removeCatalogSource(CATALOG_SOURCE);
-    this.catalogAdded = false;
-    // The host removes the IPC handlers with its disposers right after this. Kubeconfig files stay, so connected
-    // clusters survive a reload; only an uninstall removes them.
-    this.watchForUninstall(epoch);
   }
 
   /** `<userData>/extensions/<name>`, which an uninstall deletes; undefined for an install from a folder. */

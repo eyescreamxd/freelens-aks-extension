@@ -1,11 +1,13 @@
 import { errorMessage } from "./controller";
-import { type AksHandlers, bindHandlers, createUnavailableHandlers, type Handle } from "./handlers";
+import { type AksHandlers, createUnavailableHandlers, type Handle, handlerEntries } from "./handlers";
+import { ChannelsBusyError, claimChannels, DeactivatedError } from "./handover";
 
 import type { AksStatus } from "../common/ipc";
 import type { AccountInfo } from "./auth";
 import type { CredentialBroker } from "./broker";
 import type { AksCatalog } from "./catalog";
 import type { AksController } from "./controller";
+import type { ClaimDeps } from "./handover";
 import type { SecretStore } from "./secret-store";
 
 export interface GuardDeps {
@@ -16,13 +18,11 @@ export interface GuardDeps {
   source?: () => AksStatus["storageSource"];
   /** False once this activation was deactivated: the host has disposed of its IPC, so nothing is bound any more. */
   isActive?: () => boolean;
-}
-
-/** Thrown by `bind` after a deactivation, so the rest of a late setup does not run. */
-class DeactivatedError extends Error {
-  constructor() {
-    super("Deactivated during activation");
-  }
+  /**
+   * How a channel a previous instance still holds is waited for or released. Without it, a taken channel fails the
+   * binding at once.
+   */
+  claim?: Pick<ClaimDeps, "release" | "deadlineMs" | "stepMs" | "sleep" | "now">;
 }
 
 /**
@@ -30,18 +30,38 @@ class DeactivatedError extends Error {
  * `bind` once they exist; when it throws before that (a credential store that cannot be read, say), status-only
  * handlers carrying the error are bound instead, so the Preferences tab can say what went wrong rather than finding
  * no handler at all. An error after binding is only logged: the bound handlers report state on their own.
+ *
+ * Rejects only when the channels stay held by a previous instance past the claim deadline: no handler of this
+ * instance can answer then, so the status is broadcast with the error and the host records a failed activation.
  */
 export async function guardActivation(
   deps: GuardDeps,
-  setup: (bind: (handlers: AksHandlers) => void) => Promise<void>,
+  setup: (bind: (handlers: AksHandlers) => Promise<void>) => Promise<void>,
 ): Promise<void> {
   let bound = false;
   const isActive = deps.isActive ?? (() => true);
-  const bind = (handlers: AksHandlers): void => {
-    if (!isActive()) throw new DeactivatedError();
-    bindHandlers(deps.handle, handlers);
+  const claim = (handlers: AksHandlers): Promise<void> =>
+    claimChannels(handlerEntries(handlers), {
+      handle: deps.handle,
+      isActive,
+      deadlineMs: 0,
+      stepMs: 0,
+      ...deps.claim,
+    });
+  const bind = async (handlers: AksHandlers): Promise<void> => {
+    await claim(handlers);
     bound = true;
   };
+  const failed = (message: string): AksStatus => ({
+    storage: "unavailable",
+    storageSource: deps.source?.(),
+    helper: "failed",
+    endpoint: "stopped",
+    accounts: [],
+    refreshing: false,
+    signingIn: false,
+    error: message,
+  });
   try {
     await setup(bind);
   } catch (error) {
@@ -49,21 +69,21 @@ export async function guardActivation(
     deps.log(`[AKS-CONNECTOR]: activation failed: ${errorMessage(error)}`);
     if (bound || !isActive()) return;
     const message = `The AKS connector could not start: ${errorMessage(error)}`;
-    const status: AksStatus = {
-      storage: "unavailable",
-      storageSource: deps.source?.(),
-      helper: "failed",
-      endpoint: "stopped",
-      accounts: [],
-      refreshing: false,
-      signingIn: false,
-      error: message,
-    };
-    bindHandlers(
-      deps.handle,
-      createUnavailableHandlers(() => status, message),
-    );
+    const status = failed(message);
+    if (!(error instanceof ChannelsBusyError)) {
+      try {
+        await claim(createUnavailableHandlers(() => status, message));
+      } catch (fallback) {
+        if (fallback instanceof DeactivatedError) return;
+        deps.log(`[AKS-CONNECTOR]: activation failed: ${errorMessage(fallback)}`);
+        deps.broadcast(status);
+        throw fallback;
+      }
+      deps.broadcast(status);
+      return;
+    }
     deps.broadcast(status);
+    throw error;
   }
 }
 
@@ -99,27 +119,37 @@ export interface DeactivateDeps {
 }
 
 /**
- * Stops the services of one activation within one deadline: waits for the activation, stops refreshes and admin
- * writes, closes the credential server, then lets the catalog and secret queues drain, so the next instance (with
- * its own queues) does not interleave with this one.
+ * Stops the services of one activation within one deadline. What the activation started stops serving first
+ * (refreshes, admin writes, the credential server); only then does it wait for the activation and the catalog and
+ * secret queues, so the next instance (with its own queues) does not interleave with this one. What the activation
+ * hands over while it is waited for is stopped the same way.
  */
 export async function deactivateServices(deps: DeactivateDeps): Promise<void> {
   const deadline = Date.now() + deps.deadlineMs;
   const left = (): number => Math.max(0, deadline - Date.now());
+  const stopping: Array<Promise<unknown>> = [];
+  const drains: Array<Promise<unknown>> = [];
+  const stop = (): void => {
+    const { services, server } = deps.take();
+    services?.controller.dispose();
+    services?.broker.invalidateAll();
+    // A connection that never ends keeps close() pending; the deadline bounds it.
+    if (server) stopping.push(server.stop());
+    if (services) {
+      drains.push(
+        services.controller.exclusive(async () => undefined),
+        services.catalog.drain(),
+        services.secrets.drain(),
+      );
+    }
+  };
+  stop();
   let inTime = true;
-  if (deps.activation) inTime = await settleWithin([deps.activation], left());
-  const { services, server } = deps.take();
-  services?.controller.dispose();
-  services?.broker.invalidateAll();
-  // A connection that never ends keeps close() pending; the deadline bounds it.
-  if (server) inTime = (await settleWithin([server.stop()], left())) && inTime;
-  if (services) {
-    inTime =
-      (await settleWithin(
-        [services.controller.exclusive(async () => undefined), services.catalog.drain(), services.secrets.drain()],
-        left(),
-      )) && inTime;
+  if (deps.activation) {
+    inTime = await settleWithin([deps.activation], left());
+    stop();
   }
+  inTime = (await settleWithin([...stopping, ...drains], left())) && inTime;
   if (!inTime) deps.log("[AKS-CONNECTOR]: background work did not finish before deactivation");
 }
 

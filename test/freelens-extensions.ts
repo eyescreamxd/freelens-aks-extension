@@ -9,6 +9,7 @@
 // Only the surface the tests exercise is stubbed here, and only at runtime: the
 // tests are type-checked against the real declaration of the package. Extend it
 // as your tests need more of the host API.
+import { createHash } from "node:crypto";
 import React from "react";
 import { vi } from "vitest";
 
@@ -160,6 +161,7 @@ export const Common = {
 // what the test passes to the constructor, in place of the host's installed
 // extension. The catalog source calls are spies.
 class MainLensExtension {
+  readonly id = "freelens-aks-extension";
   readonly storeName = "freelens-aks-extension";
   addCatalogSource = vi.fn();
   removeCatalogSource = vi.fn();
@@ -174,12 +176,32 @@ class MainLensExtension {
   }
 }
 
+/**
+ * The handlers registered with Electron's `ipcMain`, by channel, as the host names them. Shared through `globalThis`
+ * with the tests, which mock `electron`'s `ipcMain.removeHandler` over the same map.
+ */
+const ipcHandlers = ((globalThis as Record<symbol, unknown>)[Symbol.for("aks-test.ipcMain")] ??= new Map()) as Map<
+  string,
+  { owner: unknown; handler: unknown }
+>;
+
 export const Main = {
   LensExtension: MainLensExtension,
-  // One instance per extension; the handlers it registers are spies.
+  // One instance per extension. `handle` registers as the host does, under `extensions@<sha256(id)>:<channel>`, and
+  // throws as Electron does when the channel already has a handler.
   Ipc: class Ipc {
-    static createInstance() {
-      return { handle: vi.fn(), broadcast: vi.fn() };
+    static createInstance(extension: { id?: string } = {}) {
+      const prefix = createHash("sha256")
+        .update(extension.id ?? "")
+        .digest("hex");
+      return {
+        handle: vi.fn((channel: string, handler: unknown) => {
+          const name = `extensions@${prefix}:${channel}`;
+          if (ipcHandlers.has(name)) throw new Error(`Attempted to register a second handler for '${name}'`);
+          ipcHandlers.set(name, { owner: extension, handler });
+        }),
+        broadcast: vi.fn(),
+      };
     }
   },
   Util: {},

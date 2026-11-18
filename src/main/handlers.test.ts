@@ -10,10 +10,10 @@ import { AksCatalog } from "./catalog";
 import { AksController } from "./controller";
 import {
   type AksHandlers,
-  bindHandlers,
   createHandlers,
   createUnavailableHandlers,
   type HandlerDeps,
+  handlerEntries,
   RESET_ADMIN_NOTE,
 } from "./handlers";
 import { KubeconfigWriter } from "./kubeconfig";
@@ -388,7 +388,7 @@ describe("createUnavailableHandlers", () => {
   });
 });
 
-describe("bindHandlers", () => {
+describe("handlerEntries", () => {
   it("binds every request channel and forwards the arguments after the event", async () => {
     const bound = new Map<string, (event: unknown, ...args: unknown[]) => Promise<unknown>>();
     const handlers = Object.fromEntries(
@@ -403,7 +403,7 @@ describe("bindHandlers", () => {
         "setOverrides",
       ].map((name) => [name, vi.fn(async (...args: unknown[]) => ({ name, args }))]),
     ) as unknown as AksHandlers;
-    bindHandlers((channel, handler) => bound.set(channel, handler), handlers);
+    for (const [channel, handler] of handlerEntries(handlers)) bound.set(channel, handler);
     const { statusChanged: _broadcast, ...requests } = IPC;
     expect([...bound.keys()].sort()).toEqual(Object.values(requests).sort());
     await expect(bound.get(IPC.signInTenant)?.({}, "a", "t")).resolves.toEqual({
