@@ -30,6 +30,7 @@ import {
   managedInstallDirectory,
   nextActivationEpoch,
   UNINSTALL_CHECK_MS,
+  UNINSTALL_IDLE_CHECK_MS,
   UNINSTALL_WINDOW_MS,
   unrefSleep,
   watchForUninstall,
@@ -414,8 +415,9 @@ export default class AksMain extends Main.LensExtension {
   }
 
   /**
-   * Not awaited: checks for a while whether this deactivation was an uninstall, and if so wipes what the extension
-   * created. Nothing to check for an install registered in place, which an uninstall does not delete.
+   * Not awaited: checks, until the extension is activated again, whether this deactivation was (or is followed by) an
+   * uninstall, and if so wipes what the extension created. Nothing to check for an install registered in place, which
+   * an uninstall does not delete.
    */
   private watchForUninstall(epoch: number): void {
     const dir = managedInstallDirectory(bundleDir(), path.join(app.getPath("userData"), "extensions"));
@@ -428,6 +430,7 @@ export default class AksMain extends Main.LensExtension {
       sleep: unrefSleep,
       intervalMs: UNINSTALL_CHECK_MS,
       windowMs: UNINSTALL_WINDOW_MS,
+      slowIntervalMs: UNINSTALL_IDLE_CHECK_MS,
     });
   }
 }

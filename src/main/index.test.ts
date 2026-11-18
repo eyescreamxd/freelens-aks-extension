@@ -21,6 +21,7 @@ vi.mock("./uninstall", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./uninstall")>()),
   UNINSTALL_CHECK_MS: 5,
   UNINSTALL_WINDOW_MS: 20,
+  UNINSTALL_IDLE_CHECK_MS: 10,
 }));
 
 /** Credentials whose `isAvailable` the test settles, counting the writes. */
@@ -75,6 +76,8 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  // Ends every uninstall check a test left running.
+  nextActivationEpoch();
   await rm(userData, { recursive: true, force: true });
 });
 

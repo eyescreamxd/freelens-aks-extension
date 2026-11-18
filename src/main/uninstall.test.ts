@@ -73,6 +73,7 @@ function harness(present: Array<boolean | Error>, overrides: Partial<UninstallWa
     }),
     intervalMs: 500,
     windowMs: 10_000,
+    slowIntervalMs: 5_000,
     ...overrides,
   };
   return deps;
@@ -93,19 +94,48 @@ describe("watchForUninstall", () => {
     expect(deps.installed).toHaveBeenCalledTimes(3);
   });
 
-  it("keeps everything when the install stays for the whole window", async () => {
-    const deps = harness([true]);
-    await expect(watchForUninstall(deps)).resolves.toBe("kept");
+  it("goes on checking every 5 s after the window, and wipes when the install goes later", async () => {
+    let now = 0;
+    const deps = harness([true], {
+      now: () => now,
+      installed: vi.fn(async () => now < 30_000),
+      sleep: vi.fn(async (ms: number) => {
+        now += ms;
+      }),
+    });
+    await expect(watchForUninstall(deps)).resolves.toBe("wiped");
+    expect(deps.wipe).toHaveBeenCalledTimes(1);
+    const sleeps = vi.mocked(deps.sleep).mock.calls.map(([ms]) => ms);
+    // 20 sleeps of 500 ms fill the window, then 5 s ones until the 30th second.
+    expect(sleeps.slice(0, 20).every((ms) => ms === 500)).toBe(true);
+    expect(sleeps.slice(20)).toEqual([5_000, 5_000, 5_000, 5_000]);
+    expect(now).toBe(30_000);
+  });
+
+  it("stops without wiping when the install stays until another activation starts", async () => {
+    let now = 0;
+    const deps = harness([true], {
+      now: () => now,
+      current: vi.fn(() => now < 60_000),
+      sleep: vi.fn(async (ms: number) => {
+        now += ms;
+      }),
+    });
+    await expect(watchForUninstall(deps)).resolves.toBe("superseded");
     expect(deps.wipe).not.toHaveBeenCalled();
-    // At 0, 500, ..., 10000 ms: 21 probes, and no sleep past the window.
-    expect(deps.installed).toHaveBeenCalledTimes(21);
-    const slept = vi.mocked(deps.sleep).mock.calls.reduce((sum, [ms]) => sum + ms, 0);
-    expect(slept).toBe(10_000);
+    expect(now).toBe(60_000);
   });
 
   it("counts a probe that fails as an install that is there", async () => {
-    const deps = harness([new Error("EACCES"), true], { windowMs: 1_000 });
-    await expect(watchForUninstall(deps)).resolves.toBe("kept");
+    let now = 0;
+    const deps = harness([new Error("EACCES")], {
+      now: () => now,
+      current: vi.fn(() => now < 20_000),
+      sleep: vi.fn(async (ms: number) => {
+        now += ms;
+      }),
+    });
+    await expect(watchForUninstall(deps)).resolves.toBe("superseded");
     expect(deps.wipe).not.toHaveBeenCalled();
   });
 

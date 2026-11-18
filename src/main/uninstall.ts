@@ -4,13 +4,16 @@ import { removeQuarantined } from "./safe-storage-credentials";
 
 /**
  * Freelens has no uninstall hook: it deletes the managed install directory and deactivates the extension, in an
- * order that is not guaranteed. Deactivation therefore watches the install directory for a short while, and wipes
- * what the extension created once it is gone. A disable, an upgrade or a development reload leaves it in place.
+ * order that is not guaranteed, and a disabled extension runs no code when it is uninstalled. Deactivation therefore
+ * watches the install directory until the extension is activated again, and wipes what the extension created once
+ * it is gone; an uninstall the watch did not see is caught by the install marker at the next activation
+ * (`checkReinstall`). A disable, an upgrade or a development reload leaves the directory in place.
  */
 
-/** How often, and for how long after deactivation, the install directory is checked. */
+/** How often the install directory is checked in the first `UNINSTALL_WINDOW_MS` after deactivation, and after. */
 export const UNINSTALL_CHECK_MS = 500;
 export const UNINSTALL_WINDOW_MS = 10_000;
+export const UNINSTALL_IDLE_CHECK_MS = 5_000;
 
 /** The host's name for a managed build: `<version>-<digest8>`, the test it uses itself for a managed install. */
 const BUILD_DIRECTORY = /^.+-[0-9a-f]{8}$/;
@@ -68,13 +71,16 @@ export interface UninstallWatchDeps {
   sleep: (ms: number) => Promise<void>;
   intervalMs: number;
   windowMs: number;
+  /** The interval after `windowMs`. */
+  slowIntervalMs: number;
 }
 
-export type UninstallOutcome = "wiped" | "kept" | "superseded";
+export type UninstallOutcome = "wiped" | "superseded";
 
 /**
- * Checks the install at once and then every `intervalMs` until `windowMs` have passed; wipes when it is gone. Stops
- * without wiping as soon as another activation started. Never rejects.
+ * Checks the install at once, then every `intervalMs` until `windowMs` have passed, then every `slowIntervalMs`;
+ * wipes when it is gone. Stops without wiping as soon as another activation started; otherwise it runs until the
+ * process ends, on timers that do not keep it alive. Never rejects.
  */
 export async function watchForUninstall(deps: UninstallWatchDeps): Promise<UninstallOutcome> {
   const end = deps.now() + deps.windowMs;
@@ -87,8 +93,7 @@ export async function watchForUninstall(deps: UninstallWatchDeps): Promise<Unins
       return "wiped";
     }
     const left = end - deps.now();
-    if (left <= 0) return "kept";
-    await deps.sleep(Math.min(deps.intervalMs, left));
+    await deps.sleep(left > 0 ? Math.min(deps.intervalMs, left) : deps.slowIntervalMs);
   }
 }
 
