@@ -1,6 +1,6 @@
 {
   "name": "freelens-aks-extension",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Azure AKS cluster connector for Freelens: signs in with Entra ID and lists AKS clusters in the catalog",
   "repository": {
     "type": "git",
