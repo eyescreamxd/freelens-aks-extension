@@ -63,6 +63,7 @@ export interface AksHandlers {
   setOverrides(clusterKey: unknown, overrides: unknown): Promise<IpcResult>;
   setClientId(clientId: unknown): Promise<IpcResult>;
   setConcurrency(concurrency: unknown): Promise<IpcResult>;
+  cancelSignIn(): Promise<IpcResult>;
 }
 
 /**
@@ -93,6 +94,8 @@ export function createHandlers(deps: HandlerDeps): AksHandlers {
   const { controller, store } = deps;
   const timeoutMs = deps.signInTimeoutMs ?? SIGN_IN_TIMEOUT_MS;
   let signingIn = false;
+  /** Ends the wait of the sign-in in progress; undefined when none is. */
+  let cancelSignIn: (() => void) | undefined;
 
   const run = async <T>(task: () => Promise<T>): Promise<IpcResult<T>> => {
     try {
@@ -124,7 +127,10 @@ export function createHandlers(deps: HandlerDeps): AksHandlers {
     return affected;
   };
 
-  /** One interactive sign-in at a time, bounded by a timeout; then a refresh that sees the result. */
+  /**
+   * One interactive sign-in at a time, bounded by a timeout and ended early by a cancel; then a refresh that sees the
+   * result. MSAL cannot abort its browser sign-in, so a cancel or a timeout only stops the wait.
+   */
   const interactive = async (signIn: () => Promise<AccountInfo | undefined>): Promise<void> => {
     if (signingIn) throw new Error("Sign-in already in progress");
     signingIn = true;
@@ -134,10 +140,13 @@ export function createHandlers(deps: HandlerDeps): AksHandlers {
     const timeout = new Promise<"timeout">((resolve) => {
       timer = setTimeout(() => resolve("timeout"), timeoutMs);
     });
+    const cancelled = new Promise<"cancelled">((resolve) => {
+      cancelSignIn = () => resolve("cancelled");
+    });
     let info: AccountInfo | undefined;
     try {
-      const outcome = await Promise.race([attempt, timeout]);
-      if (outcome === "timeout") {
+      const outcome = await Promise.race([attempt, timeout, cancelled]);
+      if (outcome === "timeout" || outcome === "cancelled") {
         // A browser sign-in finished after we gave up still adds the account: show it when it lands.
         attempt.then(
           (info) => {
@@ -146,11 +155,12 @@ export function createHandlers(deps: HandlerDeps): AksHandlers {
           },
           () => undefined,
         );
-        throw new Error("Sign-in timed out");
+        throw new Error(outcome === "timeout" ? "Sign-in timed out" : "Sign-in cancelled");
       }
       info = outcome;
     } finally {
       clearTimeout(timer);
+      cancelSignIn = undefined;
       signingIn = false;
       controller.update({ signingIn: false });
     }
@@ -246,6 +256,8 @@ export function createHandlers(deps: HandlerDeps): AksHandlers {
     setClientId: (clientId) => run(async () => storeClientId(store, clientId)),
 
     setConcurrency: (concurrency) => run(async () => storeConcurrency(store, concurrency)),
+
+    cancelSignIn: () => run(async () => cancelSignIn?.()),
   };
 }
 
@@ -282,6 +294,7 @@ export function createUnavailableHandlers(
     setOverrides: refuse,
     setClientId: setting(storeClientId),
     setConcurrency: setting(storeConcurrency),
+    cancelSignIn: refuse,
   };
 }
 
@@ -302,5 +315,6 @@ export function handlerEntries(
     [IPC.setOverrides, (_event, clusterKey, overrides) => handlers.setOverrides(clusterKey, overrides)],
     [IPC.setClientId, (_event, clientId) => handlers.setClientId(clientId)],
     [IPC.setConcurrency, (_event, concurrency) => handlers.setConcurrency(concurrency)],
+    [IPC.cancelSignIn, () => handlers.cancelSignIn()],
   ];
 }
