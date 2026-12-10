@@ -17,8 +17,9 @@ pnpm install
 pnpm build
 ```
 
-The build writes three bundles to `dist/`: `main.js`, `renderer.js` (with `renderer.css`) and
-`helper.mjs`, the plain-Node entry the kubeconfig exec plugin runs.
+The build writes three bundles to `dist/`: `main.js`, `renderer.js` and `helper.mjs`, the
+plain-Node entry the kubeconfig exec plugin runs. The renderer has no styles of its own, so there is
+no `renderer.css`.
 
 ## Install in Freelens
 
