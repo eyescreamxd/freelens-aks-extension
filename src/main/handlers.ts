@@ -1,5 +1,5 @@
 import { type AksStatus, IPC, type IpcResult } from "../common/ipc";
-import { isDnsHostname, isTenantId, isValidClientId } from "../common/model";
+import { isDnsHostname, isTenantId, isValidClientId, isValidConcurrency } from "../common/model";
 import { toOverrides } from "../common/store-shape";
 import { NeedsSignInError } from "./auth";
 import { errorMessage } from "./controller";
@@ -42,6 +42,7 @@ export interface HandlerDeps {
     setClusters(clusters: Record<string, AksCluster>): void;
     setOverrides(key: string, overrides: ClusterOverrides | undefined): void;
     setClientId(clientId: string): void;
+    setConcurrency(concurrency: number): void;
   };
   /** Hands a rotated nonce to the helper server and the kubeconfig writer. */
   setNonce: (nonce: string) => void;
@@ -61,6 +62,7 @@ export interface AksHandlers {
   resetAdmin(clusterKey: unknown): Promise<IpcResult<string>>;
   setOverrides(clusterKey: unknown, overrides: unknown): Promise<IpcResult>;
   setClientId(clientId: unknown): Promise<IpcResult>;
+  setConcurrency(concurrency: unknown): Promise<IpcResult>;
 }
 
 /**
@@ -71,6 +73,17 @@ function storeClientId(store: { setClientId(clientId: string): void }, clientId:
   if (typeof clientId !== "string" || !isValidClientId(clientId)) throw new Error("Invalid client ID");
   store.setClientId(clientId);
 }
+
+/** Stores the number of parallel credential calls that the next activation's refreshes use. */
+function storeConcurrency(store: { setConcurrency(concurrency: number): void }, concurrency: unknown): void {
+  if (!isValidConcurrency(concurrency)) {
+    throw new Error("Parallel credential calls must be a whole number from 1 to 16");
+  }
+  store.setConcurrency(concurrency);
+}
+
+/** The settings both handler sets can store: neither needs secure storage. */
+type SettingsStore = { setClientId(clientId: string): void; setConcurrency(concurrency: number): void };
 
 function isNonEmptyString(v: unknown): v is string {
   return typeof v === "string" && v !== "";
@@ -231,19 +244,33 @@ export function createHandlers(deps: HandlerDeps): AksHandlers {
 
     // Read at activation only: no kubeconfig, catalog or ARM work, so no exclusive section either.
     setClientId: (clientId) => run(async () => storeClientId(store, clientId)),
+
+    setConcurrency: (concurrency) => run(async () => storeConcurrency(store, concurrency)),
   };
 }
 
 /**
  * Handlers for a host without usable secure storage, or a failed activation: status only, everything else refused.
- * Given the loaded store, the client ID can still be saved; a failed activation may have no store, and refuses it.
+ * Given the loaded store, the settings can still be saved; a failed activation may have no store, and refuses them.
  */
 export function createUnavailableHandlers(
   status: () => AksStatus,
   reason: string = UNAVAILABLE,
-  store?: { setClientId(clientId: string): void },
+  store?: SettingsStore,
 ): AksHandlers {
   const refuse = async (): Promise<IpcResult<never>> => ({ ok: false, error: reason });
+  /** Runs a settings write on the loaded store; without one (a failed activation) it is refused. */
+  const setting =
+    <A>(write: (store: SettingsStore, value: A) => void) =>
+    async (value: A): Promise<IpcResult> => {
+      if (store === undefined) return refuse();
+      try {
+        write(store, value);
+        return { ok: true, value: undefined };
+      } catch (error) {
+        return { ok: false, error: errorMessage(error) };
+      }
+    };
   return {
     status: async () => ({ ok: true, value: status() }),
     addAccount: refuse,
@@ -253,17 +280,8 @@ export function createUnavailableHandlers(
     refreshCluster: refuse,
     resetAdmin: refuse,
     setOverrides: refuse,
-    setClientId:
-      store === undefined
-        ? refuse
-        : async (clientId) => {
-            try {
-              storeClientId(store, clientId);
-              return { ok: true, value: undefined };
-            } catch (error) {
-              return { ok: false, error: errorMessage(error) };
-            }
-          },
+    setClientId: setting(storeClientId),
+    setConcurrency: setting(storeConcurrency),
   };
 }
 
@@ -283,5 +301,6 @@ export function handlerEntries(
     [IPC.resetAdmin, (_event, clusterKey) => handlers.resetAdmin(clusterKey)],
     [IPC.setOverrides, (_event, clusterKey, overrides) => handlers.setOverrides(clusterKey, overrides)],
     [IPC.setClientId, (_event, clientId) => handlers.setClientId(clientId)],
+    [IPC.setConcurrency, (_event, concurrency) => handlers.setConcurrency(concurrency)],
   ];
 }

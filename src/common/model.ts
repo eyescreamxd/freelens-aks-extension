@@ -26,7 +26,12 @@ export function resolveClientId(stored: string): { clientId: string; invalid: bo
 }
 
 export const DEFAULT_CONCURRENCY = 4;
-const MAX_CONCURRENCY = 16;
+export const MAX_CONCURRENCY = 16;
+
+/** A number of parallel credential calls a user may choose: a whole number in 1..16. */
+export function isValidConcurrency(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= MAX_CONCURRENCY;
+}
 
 /** Parallel credential calls of a refresh: a whole number in 1..16; anything that is not a finite number gives 4. */
 export function clampConcurrency(value: unknown): number {

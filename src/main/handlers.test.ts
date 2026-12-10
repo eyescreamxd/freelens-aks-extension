@@ -69,6 +69,10 @@ function setup(over: { signOut?: { last: boolean } } = {}) {
     setClientId: vi.fn((id: string) => {
       store.clientId = id;
     }),
+    concurrency: 4,
+    setConcurrency: vi.fn((n: number) => {
+      store.concurrency = n;
+    }),
     setClusters: vi.fn((c: Record<string, AksCluster>) => {
       store.clusters = c;
     }),
@@ -289,6 +293,20 @@ describe("createHandlers", () => {
     expect(store.setClientId).not.toHaveBeenCalled();
   });
 
+  it("setConcurrency stores a whole number from 1 to 16 and refuses anything else", async () => {
+    const { handlers, calls, store } = setup();
+    await expect(handlers.setConcurrency(8)).resolves.toEqual({ ok: true, value: undefined });
+    expect(store.concurrency).toBe(8);
+    for (const bad of [0, 17, 2.5, Number.NaN, "8", undefined]) {
+      await expect(handlers.setConcurrency(bad)).resolves.toEqual({
+        ok: false,
+        error: "Parallel credential calls must be a whole number from 1 to 16",
+      });
+    }
+    expect(store.setConcurrency).toHaveBeenCalledTimes(1);
+    expect(calls).toEqual([]);
+  });
+
   it("resetAdmin deletes the admin cache and says when it takes effect", async () => {
     const { handlers, deps } = setup();
     await expect(handlers.resetAdmin("k1")).resolves.toEqual({ ok: true, value: RESET_ADMIN_NOTE });
@@ -407,17 +425,20 @@ describe("createUnavailableHandlers", () => {
     await expect(handlers.resetAdmin("k")).resolves.toEqual(refused);
     await expect(handlers.setOverrides("k", {})).resolves.toEqual(refused);
     await expect(handlers.setClientId("11111111-2222-3333-4444-555555555555")).resolves.toEqual(refused);
+    await expect(handlers.setConcurrency(8)).resolves.toEqual(refused);
   });
 
-  it("stores the client ID when given the loaded store: the setting does not need secure storage", async () => {
+  it("stores the settings when given the loaded store: they do not need secure storage", async () => {
     const status = { ...STATUS, storage: "unavailable" as const };
-    const store = { setClientId: vi.fn() };
+    const store = { setClientId: vi.fn(), setConcurrency: vi.fn() };
     const handlers = createUnavailableHandlers(() => status, undefined, store);
     const id = "11111111-2222-3333-4444-555555555555";
     await expect(handlers.setClientId(id)).resolves.toEqual({ ok: true, value: undefined });
     expect(store.setClientId).toHaveBeenCalledWith(id);
     await expect(handlers.setClientId("bad")).resolves.toEqual({ ok: false, error: "Invalid client ID" });
     expect(store.setClientId).toHaveBeenCalledTimes(1);
+    await expect(handlers.setConcurrency(2)).resolves.toEqual({ ok: true, value: undefined });
+    expect(store.setConcurrency).toHaveBeenCalledWith(2);
   });
 });
 
@@ -435,6 +456,7 @@ describe("handlerEntries", () => {
         "resetAdmin",
         "setOverrides",
         "setClientId",
+        "setConcurrency",
       ].map((name) => [name, vi.fn(async (...args: unknown[]) => ({ name, args }))]),
     ) as unknown as AksHandlers;
     for (const [channel, handler] of handlerEntries(handlers)) bound.set(channel, handler);
@@ -448,6 +470,7 @@ describe("handlerEntries", () => {
       name: "setOverrides",
       args: ["k", { mode: "admin" }],
     });
+    await expect(bound.get(IPC.setConcurrency)?.({}, 8)).resolves.toEqual({ name: "setConcurrency", args: [8] });
     await expect(bound.get(IPC.setClientId)?.({}, "id")).resolves.toEqual({ name: "setClientId", args: ["id"] });
     await expect(bound.get(IPC.signOut)?.({}, "a")).resolves.toEqual({ name: "signOut", args: ["a"] });
     await expect(bound.get(IPC.status)?.({}, "ignored")).resolves.toEqual({ name: "status", args: [] });
@@ -476,6 +499,7 @@ describe("last sign-out against a refresh in flight", () => {
         setLastRefresh: () => undefined,
         setOverrides: () => undefined,
         setClientId: () => undefined,
+        setConcurrency: () => undefined,
       };
       const writer = new KubeconfigWriter(dir);
       let nonce = "n".repeat(64);

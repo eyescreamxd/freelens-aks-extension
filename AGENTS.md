@@ -123,8 +123,8 @@ mechanism; this is the list to check a change against.
   renderer write sends main the renderer's copy, which can be older than
   main's, and rolls back clusters, cluster infos and overrides that main
   stored meanwhile. The renderer asks main over IPC (`aks:set-overrides`,
-  `aks:set-client-id`) and follows the synced store. It shows only when the
-  renderer writes while a refresh runs.
+  `aks:set-client-id`, `aks:set-concurrency`) and follows the synced store.
+  It shows only when the renderer writes while a refresh runs.
 - **A cluster page gets the extension from its registration.** The host passes
   `params` only. The type check rejects a page that requires another prop, but
   not one that declares it optional ("Renderer Components").

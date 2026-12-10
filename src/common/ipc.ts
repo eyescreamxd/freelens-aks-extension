@@ -11,6 +11,7 @@ export const IPC = {
   resetAdmin: "aks:reset-admin",
   setOverrides: "aks:set-overrides",
   setClientId: "aks:set-client-id",
+  setConcurrency: "aks:set-concurrency",
   statusChanged: "aks:status-changed",
 } as const;
 
