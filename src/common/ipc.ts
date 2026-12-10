@@ -10,6 +10,7 @@ export const IPC = {
   refreshCluster: "aks:refresh-cluster",
   resetAdmin: "aks:reset-admin",
   setOverrides: "aks:set-overrides",
+  setClientId: "aks:set-client-id",
   statusChanged: "aks:status-changed",
 } as const;
 

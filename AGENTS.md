@@ -118,6 +118,13 @@ mechanism; this is the list to check a change against.
   the whole cluster view with the host's crash page. Wrap `clusterPages`,
   `kubeObjectDetailItems` and `kubeObjectMenuItems` registrations in an error
   boundary component (none exists yet; add one with the first such registration).
+- **Main is the only writer of the extension store.** The host syncs the
+  store between the processes as a whole model, and the last writer wins. A
+  renderer write sends main the renderer's copy, which can be older than
+  main's, and rolls back clusters, cluster infos and overrides that main
+  stored meanwhile. The renderer asks main over IPC (`aks:set-overrides`,
+  `aks:set-client-id`) and follows the synced store. It shows only when the
+  renderer writes while a refresh runs.
 - **A cluster page gets the extension from its registration.** The host passes
   `params` only. The type check rejects a page that requires another prop, but
   not one that declares it optional ("Renderer Components").

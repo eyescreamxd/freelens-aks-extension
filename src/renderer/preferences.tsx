@@ -1,7 +1,7 @@
 import { Renderer } from "@freelensapp/extensions";
 import { observer } from "mobx-react";
 import { useState } from "react";
-import { type AksStatus, IPC } from "../common/ipc";
+import { type AksStatus, IPC, type IpcResult } from "../common/ipc";
 import { AZURE_CLI_CLIENT_ID, type DiscoveryAccount, isValidClientId, type TenantStatus } from "../common/model";
 import { useCall, useStatus } from "./hooks";
 import { errorStyle, mutedStyle, rowStyle, warningStyle } from "./ui";
@@ -10,10 +10,9 @@ import type { AksClient } from "./client";
 
 const { Button } = Renderer.Component;
 
-/** The part of `AksStore` the view reads and writes. */
+/** The renderer only reads the client ID: main stores it, and the host syncs it back. */
 export interface ClientIdStore {
   readonly clientId: string;
-  setClientId(clientId: string): void;
 }
 
 const STORAGE_LABEL = {
@@ -86,8 +85,17 @@ function AccountRow({
   );
 }
 
-/** Shows the stored client ID until the user edits it, so a value the store syncs in later is not hidden. */
-const ClientIdField = observer(function ClientIdField({ store }: { store: ClientIdStore }) {
+/**
+ * Shows the stored client ID until the user edits it, so a value the store syncs in later is not hidden. A saved value
+ * stays as the draft, so the field does not show the old value until the synced store catches up.
+ */
+const ClientIdField = observer(function ClientIdField({
+  store,
+  save,
+}: {
+  store: ClientIdStore;
+  save: (clientId: string) => Promise<IpcResult>;
+}) {
   const [draft, setDraft] = useState<string | undefined>(undefined);
   const value = draft ?? store.clientId;
   const effective = value.trim() === "" ? AZURE_CLI_CLIENT_ID : value.trim();
@@ -107,8 +115,9 @@ const ClientIdField = observer(function ClientIdField({ store }: { store: Client
           label="Save"
           disabled={!valid || effective === store.clientId}
           onClick={() => {
-            store.setClientId(effective);
-            setDraft(undefined);
+            void save(effective).then((result) => {
+              if (result.ok) setDraft(effective);
+            });
           }}
         />
       </div>
@@ -196,7 +205,7 @@ export const PreferencesView = observer(function PreferencesView({
         {status.lastRefresh !== undefined && <span style={mutedStyle}>Last refresh: {status.lastRefresh}</span>}
       </div>
 
-      <ClientIdField store={store} />
+      <ClientIdField store={store} save={(clientId) => call(IPC.setClientId, clientId)} />
     </div>
   );
 });

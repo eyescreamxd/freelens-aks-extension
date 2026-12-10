@@ -14,6 +14,9 @@ function harness() {
   return { bound, handle, broadcast, log };
 }
 
+/** Every request channel the extension binds: all of `IPC` but the `statusChanged` broadcast. */
+const CHANNELS = Object.keys(IPC).length - 1;
+
 const status = (): AksStatus => ({
   storage: "available",
   helper: "ok",
@@ -45,7 +48,7 @@ describe("guardActivation", () => {
     });
     expect(h.broadcast).toHaveBeenCalledWith(status.value);
     expect(h.log).toHaveBeenCalled();
-    expect(h.bound.size).toBe(8);
+    expect(h.bound.size).toBe(CHANNELS);
   });
 
   it("does not bind twice when setup throws after binding", async () => {
@@ -62,7 +65,7 @@ describe("guardActivation", () => {
       await bind(createUnavailableHandlers(() => status));
       throw new Error("late");
     });
-    expect(h.handle).toHaveBeenCalledTimes(8);
+    expect(h.handle).toHaveBeenCalledTimes(CHANNELS);
     expect(h.broadcast).not.toHaveBeenCalled();
     expect(h.log).toHaveBeenCalledWith(expect.stringContaining("late"));
   });
@@ -125,7 +128,7 @@ describe("guardActivation", () => {
       },
       async (bind) => bind(createUnavailableHandlers(() => status())),
     );
-    expect(h.bound.size).toBe(8);
+    expect(h.bound.size).toBe(CHANNELS);
     await expect(h.bound.get(IPC.refresh)?.({})).resolves.not.toBe("previous");
     expect(sleep).toHaveBeenCalledTimes(2);
     expect(h.log).not.toHaveBeenCalled();
@@ -140,7 +143,7 @@ describe("guardActivation", () => {
       async (bind) => bind(createUnavailableHandlers(() => status())),
     );
     expect(release).toHaveBeenCalledWith(IPC.status);
-    expect(h.bound.size).toBe(8);
+    expect(h.bound.size).toBe(CHANNELS);
   });
 
   it("rejects and reports the error when a channel stays held past the deadline", async () => {
