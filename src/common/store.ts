@@ -112,6 +112,10 @@ export class AksStore extends Common.Store.ExtensionStore<AksStoreModel> {
     this.clientId = clientId;
   }
 
+  @action setConcurrency(concurrency: number): void {
+    this.concurrency = concurrency;
+  }
+
   /**
    * Also drops the cached info of clusters no longer listed, which a later listing fetches again, and their overrides:
    * a cluster that comes back starts from the defaults, and the last sign-out leaves no per-cluster setting behind.

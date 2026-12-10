@@ -2,7 +2,14 @@ import { Renderer } from "@freelensapp/extensions";
 import { observer } from "mobx-react";
 import { useState } from "react";
 import { type AksStatus, IPC, type IpcResult } from "../common/ipc";
-import { AZURE_CLI_CLIENT_ID, type DiscoveryAccount, isValidClientId, type TenantStatus } from "../common/model";
+import {
+  AZURE_CLI_CLIENT_ID,
+  type DiscoveryAccount,
+  isValidClientId,
+  isValidConcurrency,
+  MAX_CONCURRENCY,
+  type TenantStatus,
+} from "../common/model";
 import { useCall, useStatus } from "./hooks";
 import { ENDPOINT_FAILED, HELPER_FAILED } from "./notify";
 import { errorStyle, mutedStyle, rowStyle, warningStyle } from "./ui";
@@ -11,9 +18,10 @@ import type { AksClient } from "./client";
 
 const { Button } = Renderer.Component;
 
-/** The renderer only reads the client ID: main stores it, and the host syncs it back. */
-export interface ClientIdStore {
+/** The renderer only reads the settings: main stores them, and the host syncs them back. */
+export interface SettingsStore {
   readonly clientId: string;
+  readonly concurrency: number;
 }
 
 const STORAGE_LABEL = {
@@ -94,7 +102,7 @@ const ClientIdField = observer(function ClientIdField({
   store,
   save,
 }: {
-  store: ClientIdStore;
+  store: SettingsStore;
   save: (clientId: string) => Promise<IpcResult>;
 }) {
   const [draft, setDraft] = useState<string | undefined>(undefined);
@@ -130,6 +138,50 @@ const ClientIdField = observer(function ClientIdField({
   );
 });
 
+/** The number of parallel credential calls of a refresh, edited like the client ID. */
+const ConcurrencyField = observer(function ConcurrencyField({
+  store,
+  save,
+}: {
+  store: SettingsStore;
+  save: (concurrency: number) => Promise<IpcResult>;
+}) {
+  const [draft, setDraft] = useState<string | undefined>(undefined);
+  const value = draft ?? String(store.concurrency);
+  const parsed = Number(value.trim());
+  const valid = value.trim() !== "" && isValidConcurrency(parsed);
+  return (
+    <div>
+      <h4>Parallel credential calls</h4>
+      <div style={rowStyle}>
+        <input
+          aria-label="Parallel credential calls"
+          type="number"
+          min={1}
+          max={MAX_CONCURRENCY}
+          step={1}
+          size={4}
+          value={value}
+          onChange={(event) => setDraft(event.target.value)}
+        />
+        <Button
+          label="Save"
+          disabled={!valid || parsed === store.concurrency}
+          onClick={() => {
+            void save(parsed).then((result) => {
+              if (result.ok) setDraft(String(parsed));
+            });
+          }}
+        />
+      </div>
+      {!valid && <div style={errorStyle}>Must be a whole number from 1 to {MAX_CONCURRENCY}</div>}
+      <div style={mutedStyle}>
+        How many clusters a refresh fetches the configuration of at once. Takes effect after Freelens restarts.
+      </div>
+    </div>
+  );
+});
+
 function StatusWarnings({ status }: { status: AksStatus }) {
   return (
     <>
@@ -152,7 +204,7 @@ export const PreferencesView = observer(function PreferencesView({
   store,
 }: {
   client: AksClient;
-  store: ClientIdStore;
+  store: SettingsStore;
 }) {
   const { status, error: statusError } = useStatus(client);
   const { call, error: callError } = useCall(client);
@@ -203,6 +255,7 @@ export const PreferencesView = observer(function PreferencesView({
       </div>
 
       <ClientIdField store={store} save={(clientId) => call(IPC.setClientId, clientId)} />
+      <ConcurrencyField store={store} save={(concurrency) => call(IPC.setConcurrency, concurrency)} />
     </div>
   );
 });

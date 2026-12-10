@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { observable, runInAction } from "mobx";
 import { act } from "react";
 import { describe, expect, it } from "vitest";
@@ -29,7 +29,14 @@ const status = (overrides: Partial<AksStatus> = {}): AksStatus => ({
 
 const GOOD = "11111111-2222-3333-4444-555555555555";
 
-const store = () => ({ clientId: "client-1" });
+/** The Save button in the same row as `input`: each setting has its own. */
+function saveNextTo(input: HTMLElement): HTMLButtonElement {
+  const row = input.parentElement;
+  if (row === null) throw new Error("The input has no row");
+  return within(row).getByRole("button", { name: "Save" }) as HTMLButtonElement;
+}
+
+const store = () => ({ clientId: "client-1", concurrency: 4 });
 
 function renderWith(s: AksStatus) {
   const fake = fakeClient({ [IPC.status]: { ok: true, value: s } });
@@ -127,12 +134,12 @@ describe("PreferencesView", () => {
   });
 
   it("asks main to save the client ID, falling back to the default when emptied; it never writes the store", async () => {
-    const s = observable({ clientId: "client-1" });
+    const s = observable({ clientId: "client-1", concurrency: 4 });
     const fake = fakeClient({ [IPC.status]: { ok: true, value: status() } });
     render(<PreferencesView client={fake.client} store={s} />);
     const input = (await screen.findByLabelText("Client ID")) as HTMLInputElement;
     fireEvent.change(input, { target: { value: `  ${GOOD}  ` } });
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    fireEvent.click(saveNextTo(input));
     await waitFor(() => expect(fake.client.invoke).toHaveBeenCalledWith(IPC.setClientId, GOOD));
     // Shown as saved until the synced store catches up, and then as the store's value.
     await waitFor(() => expect(input.value).toBe(GOOD));
@@ -142,9 +149,9 @@ describe("PreferencesView", () => {
         s.clientId = GOOD;
       });
     });
-    expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(saveNextTo(input).disabled).toBe(true);
     fireEvent.change(input, { target: { value: "" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    fireEvent.click(saveNextTo(input));
     await waitFor(() => expect(fake.client.invoke).toHaveBeenLastCalledWith(IPC.setClientId, AZURE_CLI_CLIENT_ID));
   });
 
@@ -156,7 +163,7 @@ describe("PreferencesView", () => {
     render(<PreferencesView client={fake.client} store={store()} />);
     const input = (await screen.findByLabelText("Client ID")) as HTMLInputElement;
     fireEvent.change(input, { target: { value: `  ${GOOD}  ` } });
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    fireEvent.click(saveNextTo(input));
     expect(await screen.findByText("Invalid client ID")).toBeTruthy();
     expect(input.value).toBe(`  ${GOOD}  `);
   });
@@ -164,16 +171,17 @@ describe("PreferencesView", () => {
   it("rejects a client ID that is not a GUID: error shown, Save disabled, nothing sent", async () => {
     const fake = fakeClient({ [IPC.status]: { ok: true, value: status() } });
     render(<PreferencesView client={fake.client} store={store()} />);
-    fireEvent.change(await screen.findByLabelText("Client ID"), { target: { value: "not-a-guid" } });
+    const input = await screen.findByLabelText("Client ID");
+    fireEvent.change(input, { target: { value: "not-a-guid" } });
     expect(screen.getByText(/Client ID must be a GUID/)).toBeTruthy();
-    const save = screen.getByRole("button", { name: "Save" }) as HTMLButtonElement;
+    const save = saveNextTo(input);
     expect(save.disabled).toBe(true);
     fireEvent.click(save);
     expect(fake.client.invoke).not.toHaveBeenCalledWith(IPC.setClientId, expect.anything());
   });
 
   it("shows a client ID that the synced store delivers after the first render", async () => {
-    const s = observable({ clientId: "" });
+    const s = observable({ clientId: "", concurrency: 4 });
     const fake = fakeClient({ [IPC.status]: { ok: true, value: status() } });
     render(<PreferencesView client={fake.client} store={s} />);
     const input = (await screen.findByLabelText("Client ID")) as HTMLInputElement;
@@ -184,5 +192,22 @@ describe("PreferencesView", () => {
       });
     });
     await waitFor(() => expect(input.value).toBe(GOOD));
+  });
+
+  it("asks main to save the number of parallel credential calls, and refuses one outside 1 to 16", async () => {
+    const s = observable({ clientId: "client-1", concurrency: 4 });
+    const fake = fakeClient({ [IPC.status]: { ok: true, value: status() } });
+    render(<PreferencesView client={fake.client} store={s} />);
+    const input = (await screen.findByLabelText("Parallel credential calls")) as HTMLInputElement;
+    expect(input.value).toBe("4");
+    const save = saveNextTo(input);
+    expect(save.disabled).toBe(true);
+    fireEvent.change(input, { target: { value: "17" } });
+    expect(screen.getByText(/whole number from 1 to 16/)).toBeTruthy();
+    expect(save.disabled).toBe(true);
+    fireEvent.change(input, { target: { value: "8" } });
+    fireEvent.click(save);
+    await waitFor(() => expect(fake.client.invoke).toHaveBeenCalledWith(IPC.setConcurrency, 8));
+    expect(s.concurrency).toBe(4);
   });
 });

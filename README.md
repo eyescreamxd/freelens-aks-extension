@@ -44,10 +44,11 @@ sign out of every account to remove it.
 
 ## Settings
 
-Preferences has the client ID and the Azure accounts. The number of parallel credential calls
-of a refresh has no field there: it is the `concurrency` value of the extension's store
-(`aks-connector-store`), 4 by default. Freelens reads it at activation and clamps it to 1–16;
-anything that is not a number counts as 4.
+Preferences has the client ID, the number of parallel credential calls of a refresh (1–16, 4 by
+default) and the Azure accounts. Freelens reads the client ID and the number of parallel calls at
+activation, so a change takes effect after Freelens restarts. Both are kept in the extension's store
+(`aks-connector-store`); a value edited there by hand that is not a GUID, or not a number, counts as
+the default, and a number outside 1–16 is clamped.
 
 ## Catalog columns
 

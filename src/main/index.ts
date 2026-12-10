@@ -72,6 +72,7 @@ const SECRET_WRITERS = ["writeMsalCache", "setAdmin", "deleteAdmin", "rotateNonc
 /** The store setters: a late step of an instance that was taken over must not reach them. */
 const STORE_WRITERS = [
   "setClientId",
+  "setConcurrency",
   "setClusters",
   "setInfo",
   "setOverrides",
