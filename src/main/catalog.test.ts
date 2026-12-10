@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, type Mock } from "vitest";
 import { parse } from "yaml";
 import { AksCatalog } from "./catalog";
@@ -278,10 +278,13 @@ describe("AksCatalog", () => {
     connected.add(a.key);
     await catalog.apply([a, b]);
     const aEntity = catalog.entities[0];
+    const root = dirname(dirname(writer.pathFor(a.tenantId, a.key)));
     await catalog.clear();
     expect(aEntity.disconnect).toHaveBeenCalledTimes(1);
     expect(catalog.entities).toHaveLength(0);
     expect(await writer.listKeys()).toEqual([]);
+    // No empty tenant folder is left to name the tenants the user had.
+    expect(await readdir(root)).toEqual([]);
   });
 
   it("handles an account signing out: drops its only cluster and relabels a shared one", async () => {

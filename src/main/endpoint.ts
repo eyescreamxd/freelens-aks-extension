@@ -1,3 +1,4 @@
+import { lstat, readdir, rmdir } from "node:fs/promises";
 import path from "node:path";
 import { EndpointInUseError, endpointPath } from "./helper-server";
 
@@ -82,5 +83,33 @@ export async function rotateIfReassigned<S extends { stop(): Promise<void> }>(
   } catch {
     await opened.server.stop().catch(() => undefined);
     return { error: ROTATION_FAILED };
+  }
+}
+
+const ENDPOINT_DIR = /^flaks-[0-9a-f]{16}$/;
+
+/**
+ * Removes the socket folders that earlier endpoints left in `base` (one per endpoint ID a reinstall or a conflict
+ * replaced). Only a real folder of the current user with an endpoint's name goes, never `keep`, and `rmdir` removes
+ * only an empty one, so a folder with a live socket stays. Best effort: nothing here fails the activation.
+ */
+export async function sweepStaleEndpointDirs(base: string, keep: string, uid: number | undefined): Promise<void> {
+  if (uid === undefined) return;
+  let names: string[];
+  try {
+    names = await readdir(base);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    const dir = path.join(base, name);
+    if (!ENDPOINT_DIR.test(name) || dir === keep) continue;
+    try {
+      const stat = await lstat(dir);
+      if (!stat.isDirectory() || stat.isSymbolicLink() || stat.uid !== uid) continue;
+      await rmdir(dir);
+    } catch {
+      // In use, not empty, or gone meanwhile: left as it is.
+    }
   }
 }
