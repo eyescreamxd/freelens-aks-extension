@@ -8,7 +8,7 @@ import {
   clampConcurrency,
   DEFAULT_CONCURRENCY,
 } from "./model";
-import { toClusterInfo, toClusters, toEndpointId, toStringList } from "./store-shape";
+import { toClusterInfo, toClusters, toEndpointId, toOverridesMap, toStringList } from "./store-shape";
 
 export interface AksStoreModel {
   clientId: string;
@@ -28,10 +28,10 @@ const countOf = (value: unknown): number =>
   typeof value === "object" && value !== null && !Array.isArray(value) ? Object.keys(value).length : 0;
 
 /**
- * The infos of listed clusters. Discovery stores the info of a new cluster before the refresh stores the cluster, and
+ * The entries (infos, overrides) of listed clusters. Discovery stores the info of a new cluster before the refresh stores the cluster, and
  * the host syncs each change, so a model in between has infos of clusters it does not list yet: that is no failed check.
  */
-const infosOfClusters = (value: unknown, clusters: Record<string, AksCluster>): number =>
+const entriesOfClusters = (value: unknown, clusters: Record<string, AksCluster>): number =>
   typeof value === "object" && value !== null && !Array.isArray(value)
     ? Object.keys(value).filter((key) => Object.hasOwn(clusters, key)).length
     : 0;
@@ -78,11 +78,12 @@ export class AksStore extends Common.Store.ExtensionStore<AksStoreModel> {
     this.accountOrder = toStringList(data.accountOrder);
     this.endpointId = toEndpointId(data.endpointId);
     this.clusters = toClusters(data.clusters);
-    this.overrides = typeof data.overrides === "object" && data.overrides !== null ? data.overrides : {};
+    this.overrides = toOverridesMap(data.overrides, this.clusters);
     this.clusterInfo = toClusterInfo(data.clusterInfo, this.clusters);
     warnDropped([
       ["clusters", countOf(data.clusters), Object.keys(this.clusters).length],
-      ["cluster infos", infosOfClusters(data.clusterInfo, this.clusters), Object.keys(this.clusterInfo).length],
+      ["cluster infos", entriesOfClusters(data.clusterInfo, this.clusters), Object.keys(this.clusterInfo).length],
+      ["cluster overrides", entriesOfClusters(data.overrides, this.clusters), Object.keys(this.overrides).length],
     ]);
     this.lastRefresh = typeof data.lastRefresh === "string" ? data.lastRefresh : undefined;
   }
@@ -111,11 +112,17 @@ export class AksStore extends Common.Store.ExtensionStore<AksStoreModel> {
     this.clientId = clientId;
   }
 
-  /** Also drops the cached info of clusters no longer listed, which a later listing fetches again. */
+  /**
+   * Also drops the cached info of clusters no longer listed, which a later listing fetches again, and their overrides:
+   * a cluster that comes back starts from the defaults, and the last sign-out leaves no per-cluster setting behind.
+   */
   @action setClusters(clusters: Record<string, AksCluster>): void {
     this.clusters = clusters;
-    const kept = Object.entries(this.clusterInfo).filter(([key]) => Object.hasOwn(clusters, key));
-    if (kept.length !== Object.keys(this.clusterInfo).length) this.clusterInfo = Object.fromEntries(kept);
+    const listed = ([key]: [string, unknown]): boolean => Object.hasOwn(clusters, key);
+    const infos = Object.entries(this.clusterInfo).filter(listed);
+    if (infos.length !== Object.keys(this.clusterInfo).length) this.clusterInfo = Object.fromEntries(infos);
+    const overrides = Object.entries(this.overrides).filter(listed);
+    if (overrides.length !== Object.keys(this.overrides).length) this.overrides = Object.fromEntries(overrides);
   }
 
   @action setInfo(key: string, info: ClusterInfo): void {

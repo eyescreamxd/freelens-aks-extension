@@ -1,9 +1,10 @@
 import { type AksStatus, IPC, type IpcResult } from "../common/ipc";
 import { isDnsHostname, isTenantId, isValidClientId } from "../common/model";
+import { toOverrides } from "../common/store-shape";
 import { NeedsSignInError } from "./auth";
 import { errorMessage } from "./controller";
 
-import type { AksCluster, AuthMode, ClusterOverrides, ServerKind } from "../common/model";
+import type { AksCluster, ClusterOverrides } from "../common/model";
 import type { AccountInfo, AuthService } from "./auth";
 import type { CredentialBroker } from "./broker";
 import type { AksCatalog } from "./catalog";
@@ -62,9 +63,6 @@ export interface AksHandlers {
   setClientId(clientId: unknown): Promise<IpcResult>;
 }
 
-const MODES: readonly AuthMode[] = ["entra", "admin"];
-const SERVERS: readonly ServerKind[] = ["public", "private"];
-
 /**
  * Stores the client ID that the next activation signs in with. Main is the only writer of the store: the host syncs it
  * as a whole model and the last writer wins, so a renderer write could roll back newer clusters, infos and overrides.
@@ -76,17 +74,6 @@ function storeClientId(store: { setClientId(clientId: string): void }, clientId:
 
 function isNonEmptyString(v: unknown): v is string {
   return typeof v === "string" && v !== "";
-}
-
-/** Keeps only known fields with valid values. */
-function toOverrides(raw: unknown): ClusterOverrides | undefined {
-  if (raw === undefined || raw === null || typeof raw !== "object") return undefined;
-  const { mode, server, accountId } = raw as Record<string, unknown>;
-  const out: ClusterOverrides = {};
-  if (MODES.includes(mode as AuthMode)) out.mode = mode as AuthMode;
-  if (SERVERS.includes(server as ServerKind)) out.server = server as ServerKind;
-  if (isNonEmptyString(accountId)) out.accountId = accountId;
-  return Object.keys(out).length === 0 ? undefined : out;
 }
 
 export function createHandlers(deps: HandlerDeps): AksHandlers {

@@ -81,6 +81,17 @@ describe("AksStore", () => {
     s.setClusters({ [OTHER]: cluster(OTHER) });
     expect(Object.keys(s.clusterInfo)).toEqual([OTHER]);
   });
+
+  it("drops the overrides of clusters a new list no longer has, and all of them with the last sign-out", () => {
+    const s = new AksStore();
+    s.setClusters({ [KEY]: cluster(KEY), [OTHER]: cluster(OTHER) });
+    s.setOverrides(KEY, { mode: "admin" });
+    s.setOverrides(OTHER, { server: "private" });
+    s.setClusters({ [OTHER]: cluster(OTHER) });
+    expect(s.overrides).toEqual({ [OTHER]: { server: "private" } });
+    s.setClusters({});
+    expect(s.overrides).toEqual({});
+  });
 });
 
 describe("AksStore load checks", () => {
@@ -196,6 +207,21 @@ describe("AksStore load checks", () => {
     expect(s.clusterInfo[OTHER]).toEqual({ endpoints: {}, error: "no access" });
   });
 
+  it("keeps only the valid override fields of listed clusters", () => {
+    const s = loaded({
+      clusters: { [KEY]: cluster(KEY), [OTHER]: cluster(OTHER) },
+      overrides: {
+        [KEY]: { mode: "admin", server: "nowhere", accountId: 5, extra: true },
+        [OTHER]: { mode: "root" },
+        ["c".repeat(64)]: { mode: "admin" },
+        __proto__: { mode: "admin" },
+      },
+    });
+    expect(s.overrides).toEqual({ [KEY]: { mode: "admin" } });
+    expect(Object.getPrototypeOf(s.overrides)).toBe(Object.prototype);
+    expect(loaded({ clusters: { [KEY]: cluster(KEY) }, overrides: ["x"] }).overrides).toEqual({});
+  });
+
   it("warns with counts only when the load drops stored clusters or their info", () => {
     const warn = vi.mocked(Common.logger.warn);
     warn.mockClear();
@@ -210,7 +236,12 @@ describe("AksStore load checks", () => {
       "[AKS-CONNECTOR]: the store file had entries that failed its checks and were dropped: 1 of 2 clusters, 1 of 1 cluster infos",
     );
     warn.mockClear();
-    loaded({ clusters: { [KEY]: cluster(KEY) } });
+    loaded({ clusters: { [KEY]: cluster(KEY) }, overrides: { [KEY]: { mode: "root" } } });
+    expect(warn).toHaveBeenCalledWith(
+      "[AKS-CONNECTOR]: the store file had entries that failed its checks and were dropped: 1 of 1 cluster overrides",
+    );
+    warn.mockClear();
+    loaded({ clusters: { [KEY]: cluster(KEY) }, overrides: { [OTHER]: { mode: "admin" } } });
     expect(warn).not.toHaveBeenCalled();
   });
 
