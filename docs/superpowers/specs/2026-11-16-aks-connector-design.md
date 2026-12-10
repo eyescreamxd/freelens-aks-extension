@@ -413,14 +413,17 @@ freelens-k8s-proxy ──exec──► helper.mjs ──IPC──► HelperServe
 
 - Вкладка Preferences «Azure AKS»: список учёток, у каждой — тенанты со статусом
   (ok / нужен повторный вход / ошибка) и «Sign out»; кнопки «Add account», «Refresh»;
-  время последнего обновления; client ID.
+  время последнего обновления; client ID; параллелизм обновления.
 - Кластеры — в стандартном каталоге Freelens (категория Kubernetes Clusters), с метками:
   `azure-account`, `azure-tenant`, `azure-subscription`, `azure-resource-group`, `azure-region`,
-  `aks-auth: entra|entra-azure-rbac|admin`, `aks-private`, `aks-power-state`.
-  Источник сущности `azure-aks`.
+  `aks-auth: entra|entra-azure-rbac|admin|unavailable`, `aks-private`, `aks-power-state`.
+  Источник сущности `azure-aks`. Две колонки каталога, Subscription (имя, иначе ID) и
+  Resource group, заполнены у кластеров плагина и пусты у остальных.
 - В меню сущности кластера: «Settings» (свой, см. п. 6.4), «Сбросить admin-креды».
   Переключатели режима и FQDN — во вкладке «Azure» страницы настроек.
-- Настройки плагина: client ID (по умолчанию Azure CLI), параллелизм обновления.
+- Настройки плагина: client ID (по умолчанию Azure CLI), параллелизм обновления (1–16, по
+  умолчанию 4). Оба читаются при активации и сохраняются через main: хост синхронизирует store
+  целиком, и запись из renderer откатила бы данные main.
 
 ### 6.7 Ошибки и безопасность
 

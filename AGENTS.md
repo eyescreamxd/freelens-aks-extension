@@ -117,7 +117,8 @@ mechanism; this is the list to check a change against.
   the main area with the host's error, or, from a details panel or a menu item,
   the whole cluster view with the host's crash page. Wrap `clusterPages`,
   `kubeObjectDetailItems` and `kubeObjectMenuItems` registrations in an error
-  boundary component (none exists yet; add one with the first such registration).
+  boundary component (`src/renderer/error-boundary.tsx`; it wraps the Preferences
+  view and the Azure entity settings).
 - **Main is the only writer of the extension store.** The host syncs the
   store between the processes as a whole model, and the last writer wins. A
   renderer write sends main the renderer's copy, which can be older than
