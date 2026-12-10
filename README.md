@@ -23,11 +23,15 @@ no `renderer.css`.
 
 ## Install in Freelens
 
-Open Extensions (`ctrl`+`shift`+`E` or `cmd`+`shift`+`E`), enter the path to this directory
-(the one with `package.json`) and press Install. Freelens runs the extension from `dist/` and
-lists it as unverified.
+Download `freelens-aks-extension-<version>.tgz` from the repository's Releases page (check it
+against the `.sha256` next to it), open Extensions in Freelens, enter the path to the file and
+press Install. The same tarball serves macOS and Linux; Windows is not tested yet.
 
-To install a tarball instead, run `pnpm pack:dev` (or `make pack`), which bumps the prerelease
+To install from a checkout instead, open Extensions (`ctrl`+`shift`+`E` or `cmd`+`shift`+`E`),
+enter the path to this directory (the one with `package.json`) and press Install. Freelens runs
+the extension from `dist/` and lists it as unverified.
+
+To install a tarball of a checkout, run `pnpm pack:dev` (or `make pack`), which bumps the prerelease
 version, builds and prints the path of the `.tgz`. Enter that path in Extensions and press Install.
 Freelens copies a tarball install into its own `extensions` folder, so the extension keeps working
 when this directory changes.
