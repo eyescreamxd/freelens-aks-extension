@@ -81,6 +81,34 @@ function Button({ label, children, disabled, onClick }: ButtonStubProps) {
   return React.createElement("button", { type: "button", disabled, onClick }, label ?? children);
 }
 
+interface InputStubProps {
+  value?: string;
+  type?: string;
+  placeholder?: string;
+  "aria-label"?: string;
+  onChange?: (value: string) => void;
+}
+
+// The host's input calls `onChange` with the value first.
+function Input({ value, type, placeholder, "aria-label": ariaLabel, onChange }: InputStubProps) {
+  return React.createElement("input", {
+    value,
+    type,
+    placeholder,
+    "aria-label": ariaLabel,
+    onChange: (event: React.ChangeEvent<HTMLInputElement>) => onChange?.(event.target.value),
+  });
+}
+
+// The host's icon is a material icon by name; the stub shows the name.
+function Icon({ material }: { material?: string }) {
+  return React.createElement("i", { "data-icon": material });
+}
+
+function Spinner() {
+  return React.createElement("span", { role: "progressbar" });
+}
+
 export const Renderer = {
   LensExtension: class LensExtension {
     appPreferences: unknown[] = [];
@@ -96,6 +124,9 @@ export const Renderer = {
   },
   Component: {
     Button,
+    Icon,
+    Input,
+    Spinner,
     KubeObjectListLayout,
     Notifications: {
       ok: vi.fn(),

@@ -8,7 +8,7 @@ import { registerContextMenu } from "./context-menu";
 import { ErrorBoundary } from "./error-boundary";
 import { isRootFrame } from "./frame";
 import { createProblemNotifier, createSignInNotifier } from "./notify";
-import { PreferencesView } from "./preferences";
+import { AccountsPreference, ClientIdPreference, ConcurrencyPreference } from "./preferences";
 
 class AksIpc extends Renderer.Ipc {}
 
@@ -21,16 +21,53 @@ export default class AksRenderer extends Renderer.LensExtension {
     const client: AksClient = createClient(AksIpc.createInstance(this));
 
     this.appPreferenceTabs = [{ title: "Azure AKS", id: "azure-aks" }];
+    // One host section per part, each with the host's title and hint, as Freelens lays out its own preferences.
     this.appPreferences = [
       {
-        title: "Azure AKS",
-        id: "azure-aks",
+        title: "Accounts",
+        id: "azure-aks-accounts",
         showInPreferencesTab: "azure-aks",
         components: {
-          Hint: () => <span>Sign in with Entra ID to list AKS clusters in the catalog.</span>,
+          Hint: () => <span>Sign in with Entra ID to list the AKS clusters of every tenant and subscription.</span>,
           Input: () => (
-            <ErrorBoundary title="Azure AKS preferences">
-              <PreferencesView client={client} store={store} />
+            <ErrorBoundary title="Azure accounts">
+              <AccountsPreference client={client} />
+            </ErrorBoundary>
+          ),
+        },
+      },
+      {
+        title: "Client ID",
+        id: "azure-aks-client-id",
+        showInPreferencesTab: "azure-aks",
+        components: {
+          Hint: () => (
+            <span>
+              Application (public client) ID used to sign in. Empty means the Azure CLI's. Takes effect after Freelens
+              restarts.
+            </span>
+          ),
+          Input: () => (
+            <ErrorBoundary title="Client ID">
+              <ClientIdPreference client={client} store={store} />
+            </ErrorBoundary>
+          ),
+        },
+      },
+      {
+        title: "Parallel credential calls",
+        id: "azure-aks-concurrency",
+        showInPreferencesTab: "azure-aks",
+        components: {
+          Hint: () => (
+            <span>
+              How many clusters a refresh fetches the configuration of at once, from 1 to 16. Takes effect after
+              Freelens restarts.
+            </span>
+          ),
+          Input: () => (
+            <ErrorBoundary title="Parallel credential calls">
+              <ConcurrencyPreference client={client} store={store} />
             </ErrorBoundary>
           ),
         },
