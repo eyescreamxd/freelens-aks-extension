@@ -274,6 +274,7 @@ export const AccountsPreference = observer(function AccountsPreference({ client 
         <span style={rowStyle}>
           <Spinner singleColor />
           Signing in… complete the sign-in in your browser
+          <Button label="Cancel" outlined onClick={() => void call(IPC.cancelSignIn)} />
         </span>
       )}
 

@@ -372,6 +372,31 @@ describe("createHandlers", () => {
     await expect(handlers.addAccount()).resolves.toMatchObject({ ok: true });
   });
 
+  it("cancels a sign-in at once, frees the slot, and still shows the account if it completes later", async () => {
+    const { handlers, deps } = setup();
+    let finish!: () => void;
+    deps.auth.addAccount.mockImplementationOnce(
+      () => new Promise((r) => (finish = () => r({ accountId: "a", username: "u", homeTenantId: "h" }))),
+    );
+    const first = handlers.addAccount();
+    await expect(handlers.cancelSignIn()).resolves.toEqual({ ok: true, value: undefined });
+    await expect(first).resolves.toEqual({ ok: false, error: "Sign-in cancelled" });
+    expect(deps.controller.update).toHaveBeenLastCalledWith({ signingIn: false });
+    // The slot is free: a new sign-in starts.
+    const second = handlers.addAccount();
+    await expect(second).resolves.toEqual({ ok: true, value: undefined });
+    finish();
+    await vi.waitFor(() =>
+      expect(deps.controller.showSignedIn).toHaveBeenCalledWith({ accountId: "a", username: "u", homeTenantId: "h" }),
+    );
+  });
+
+  it("cancelSignIn without a sign-in in progress does nothing", async () => {
+    const { handlers, deps } = setup();
+    await expect(handlers.cancelSignIn()).resolves.toEqual({ ok: true, value: undefined });
+    expect(deps.controller.update).not.toHaveBeenCalled();
+  });
+
   it("times out a sign-in, frees the slot, and still refreshes if it completes later", async () => {
     vi.useFakeTimers();
     const { handlers, deps } = setup();
@@ -426,6 +451,7 @@ describe("createUnavailableHandlers", () => {
     await expect(handlers.setOverrides("k", {})).resolves.toEqual(refused);
     await expect(handlers.setClientId("11111111-2222-3333-4444-555555555555")).resolves.toEqual(refused);
     await expect(handlers.setConcurrency(8)).resolves.toEqual(refused);
+    await expect(handlers.cancelSignIn()).resolves.toEqual(refused);
   });
 
   it("stores the settings when given the loaded store: they do not need secure storage", async () => {
@@ -457,6 +483,7 @@ describe("handlerEntries", () => {
         "setOverrides",
         "setClientId",
         "setConcurrency",
+        "cancelSignIn",
       ].map((name) => [name, vi.fn(async (...args: unknown[]) => ({ name, args }))]),
     ) as unknown as AksHandlers;
     for (const [channel, handler] of handlerEntries(handlers)) bound.set(channel, handler);
