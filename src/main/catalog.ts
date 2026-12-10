@@ -69,12 +69,16 @@ export class AksCatalog {
     }
   }
 
-  /** Removals come from the live entities as well as `known`, so a failed earlier apply cannot leak them. */
+  /**
+   * Removals come from the live entities as well as `known`, so a failed earlier apply cannot leak them. Then the
+   * tenant folders left empty go too: in the queue, no write of this catalog runs between their check and removal.
+   */
   private async removeAllBut(wanted: Set<string>): Promise<void> {
     const stale = new Set([...this.known.keys(), ...this.entities.map((e) => e.getId())]);
     for (const key of stale) {
       if (!wanted.has(key)) await this.remove(key);
     }
+    await this.deps.writer.pruneEmptyDirs().catch(() => undefined);
   }
 
   /**

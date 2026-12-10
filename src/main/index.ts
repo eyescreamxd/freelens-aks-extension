@@ -15,7 +15,7 @@ import { AksCatalog } from "./catalog";
 import { AksController, errorMessage } from "./controller";
 import { resolveCredentials } from "./credentials";
 import { DiscoveryService } from "./discovery";
-import { openEndpoint, rotateIfReassigned } from "./endpoint";
+import { openEndpoint, rotateIfReassigned, sweepStaleEndpointDirs } from "./endpoint";
 import { execCommandFor } from "./exec-command";
 import { createHandlers, createUnavailableHandlers } from "./handlers";
 import { gateWrites, hostChannel, type Occupant, releaseChannel, type Takeover, takeOver } from "./handover";
@@ -403,11 +403,12 @@ export default class AksMain extends Main.LensExtension {
 
         let reassigned = false;
         const uid = process.getuid?.();
+        const endpointBase =
+          process.platform === "linux" && process.env.XDG_RUNTIME_DIR ? process.env.XDG_RUNTIME_DIR : os.tmpdir();
         try {
           const opened = await openEndpoint({
             platform: process.platform,
-            base:
-              process.platform === "linux" && process.env.XDG_RUNTIME_DIR ? process.env.XDG_RUNTIME_DIR : os.tmpdir(),
+            base: endpointBase,
             uid,
             getId: () => store.endpointId,
             setId: (id) => store.setEndpointId(id),
@@ -448,6 +449,9 @@ export default class AksMain extends Main.LensExtension {
             nonce = secured.nonce;
             reassigned = opened.reassigned;
             controller.update({ endpoint: "ok" });
+            if (process.platform !== "win32") {
+              await sweepStaleEndpointDirs(endpointBase, path.dirname(secured.endpoint), uid);
+            }
           }
         } catch (error) {
           Common.logger.warn(`[AKS-CONNECTOR]: the credential endpoint did not start: ${errorMessage(error)}`);
