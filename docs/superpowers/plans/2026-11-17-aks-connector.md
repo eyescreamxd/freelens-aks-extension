@@ -6,7 +6,7 @@
 
 **Architecture:**
 - Main-часть плагина владеет всей работой. Она входит в Entra через MSAL и строит список кластеров через ARM. Она пишет kubeconfig без секретов и наполняет каталог через `addCatalogSource`. Она выдаёт креды по named pipe или unix socket.
-- `dist/helper.js` — отдельный бандл. Freelens-прокси запускает его как exec credential plugin: `process.execPath` с `ELECTRON_RUN_AS_NODE=1`.
+- `dist/helper.mjs` — отдельный бандл. Freelens-прокси запускает его как exec credential plugin: `process.execPath` с `ELECTRON_RUN_AS_NODE=1`.
 - Renderer показывает вкладку в Preferences, пункты меню кластера и вкладку «Azure» в настройках кластера.
 - Логика вынесена в чистые модули с внедряемыми зависимостями: `fetch`, `ExtensionCredentials`, MSAL, файловая система. Тонкий слой связки с хостом проверяется вручную.
 
@@ -20,7 +20,7 @@
 ## Global Constraints
 
 - Хост: Freelens `^2.0.0` (`engines.freelens`), Node `>= 24`. Main-entry — ESM, иначе hot reload не работает.
-- Нативные модули (`.node`) запрещены. Код поставляется только в бандлах `dist/main.js`, `dist/renderer.js` и `dist/helper.js`.
+- Нативные модули (`.node`) запрещены. Код поставляется только в бандлах `dist/main.js`, `dist/renderer.js` и `dist/helper.mjs`.
 - В renderer нет Node и Electron. Шаблонный плагин `no-node-in-renderer` должен падать на импорте Node или Electron.
 - Секреты хранятся только в `Common.Credentials.forExtension(this)`. Ключ — 1–128 символов `[A-Za-z0-9._-]` и не содержит имён, тенантов и хостов. Значение не длиннее 64 KiB в UTF-8. Если `isAvailable()` возвращает `false`, вход не предлагается и токены не кэшируются в памяти.
 - Ни токены, ни refresh token, ни `client-key-data`, ни `client-certificate-data` admin-учётки, ни `token` admin-учётки не попадают на диск и в логи. Nonce в логи тоже не попадает.
@@ -30,8 +30,8 @@
 - Несколько учёток Entra в одном кэше MSAL. Учётку идентифицирует `homeAccountId`. Кластер, видимый из нескольких учёток, — одна сущность. Учётка подключения: переопределение, если оно в списке видящих учёток, иначе первая по порядку входа. Ключи `Credentials` не содержат UPN и `homeAccountId`.
 - `metadata.source` сущностей — `"azure-aks"`. Метки каталога: `azure-account` (UPN учётки подключения), `azure-tenant`, `azure-subscription`, `azure-resource-group`, `azure-region`, `aks-auth` (`entra` | `entra-azure-rbac` | `admin` | `unavailable`), `aks-private` (`true` | `false`), `aks-power-state`.
 - Kubeconfig лежит в `<getExtensionFileFolder()>/kubeconfigs/<tenantId>/<clusterKey>.yaml`, где `clusterKey` = `sha256(resourceId.toLowerCase())` в hex. Права: файл `0600`, каталоги `0700` (на POSIX). Запись атомарная: temp-файл, затем rename. Файл перезаписывается только при изменении содержимого.
-- Exec в kubeconfig: `apiVersion: client.authentication.k8s.io/v1`, `interactiveMode: Never`, `provideClusterInfo: false`. В env передаются `ELECTRON_RUN_AS_NODE=1`, `NODE_OPTIONS=""`, `FREELENS_AKS_ENDPOINT` и `FREELENS_AKS_NONCE`. Имена cluster, context и user равны `clusterKey`, `current-context` тоже равен `clusterKey`.
-- Путь к помощнику в kubeconfig — `<getExtensionFileFolder()>/bin/helper.js`, стабильная копия `dist/helper.js`. Каталог установки tarball содержит версию и удаляется при обновлении плагина, поэтому ссылаться на него нельзя.
+- Exec в kubeconfig: `apiVersion: client.authentication.k8s.io/v1`, `interactiveMode: Never`, `provideClusterInfo: false`. В env передаются `ELECTRON_RUN_AS_NODE=1`, `NODE_OPTIONS=""`, `FREELENS_AKS_ENDPOINT` и `FREELENS_AKS_KEY` (ключ кластера, выведенный из nonce; протокол 2, спека п. 6.5). Имена cluster, context и user равны `clusterKey`, `current-context` тоже равен `clusterKey`.
+- Путь к помощнику в kubeconfig — `<getExtensionFileFolder()>/bin/helper.mjs`, стабильная копия `dist/helper.mjs`. Каталог установки tarball содержит версию и удаляется при обновлении плагина, поэтому ссылаться на него нельзя.
 - Endpoint строится из `endpointId` (16 hex), который хранится в `AksStore` и одинаков для обеих платформ.
   - Windows: `\\.\pipe\freelens-aks-<endpointId>`.
   - POSIX: `<base>/flaks-<endpointId>/s.sock`. `<base>` — `$XDG_RUNTIME_DIR` на Linux, если переменная задана, иначе `os.tmpdir()`.
@@ -39,11 +39,11 @@
   - Путь длиннее 100 байт отклоняется: лимит `sun_path` — 104 байта на macOS и 108 на Linux.
   - Если `listen` вернул `EADDRINUSE`, создаётся новый `endpointId`, kubeconfig переписываются, событие отражается в статусе.
   - Watchdog раз в 5 минут проверяет, что socket-файл на месте, и при пропаже повторяет `listen`: системные очистители temp удаляют старые файлы.
-- Nonce (32 байта, hex) создаётся один раз и хранится в `Credentials` (`helper.nonce`). «Выйти» из последней учётки перевыпускает nonce.
+- Nonce (32 байта, hex) создаётся один раз и хранится в `Credentials` (`helper.nonce.v2`; прежний `helper.nonce` удаляется). «Выйти» из последней учётки перевыпускает nonce.
 - Helper повторяет подключение к endpoint до 30 с и ждёт ответа до 60 с. При ошибке пишет сообщение в stderr и завершается с кодом 1.
 - `listClusterUserCredential` вызывается один раз на кластер: при первом обнаружении и по «Обновить конфиг кластера». Из ответа берутся сервер и CA, они кэшируются в `ExtensionStore`. Всё остальное из ответа отбрасывается в памяти. Сервер другого вида (public/private) строится как `https://<fqdn|privateFQDN из ARM>:443` с тем же CA. Если нужного FQDN в ARM нет, переключение недоступно.
 - Список кластеров (`clusters: Record<key, AksCluster>`) сохраняется в `AksStore` после каждого обновления. Из него читают активация, брокер, `isKnown` и вкладка «Azure» (`ExtensionStore` синхронизирует main и renderer).
-- Каждая сущность каталога получает настоящий exec-kubeconfig. Если endpoint из credential нет (нет прав на конфиг), сервер берётся как `https://<ARM fqdn>:443` без CA. Брокер отвечает по такому ключу явной причиной, helper печатает её в stderr. Хост всегда выставляет `status.enabled = true` (`manager.ts`), поэтому показать кластер отключённым нельзя.
+- Каждая сущность каталога получает настоящий exec-kubeconfig. Если endpoint из credential нет (нет прав на конфиг) или у кластера нет годного FQDN, сервер — `https://cluster-unavailable.invalid:443` без CA: с системными корнями сервер из ARM без CA принял бы любой публичный хост. Брокер отвечает по такому ключу явной причиной, helper печатает её в stderr. Хост всегда выставляет `status.enabled = true` (`manager.ts`), поэтому показать кластер отключённым нельзя.
 - Admin-креды запрашиваются только из брокера в момент exec. Они кэшируются в `Credentials` под ключом `admin.<clusterKey>`. Кэш, который истёк или истекает в течение часа, считается отсутствующим. По 401/403 кэш автоматически не сбрасывается. «Обновить конфиг кластера» сбрасывает и admin-кэш.
 - Запись кэша MSAL сериализуется: кэш читается один раз при первом обращении, записи идут цепочкой promise, порядок записи — чанки, затем count, затем удаление хвоста. Нечитаемый кэш считается пустым (нужен повторный вход). Чанк — не больше 60 000 байт UTF-8, режется по границе символа.
 - Режимы подключения задаёт п. 6.3 спецификации. Режим `entra` возможен только при `aadProfile.managed === true`.
@@ -70,7 +70,7 @@
 
 ## Структура файлов
 
-```
+```text
 src/common/model.ts              типы AksCluster/Overrides, выбор режима и сервера (чисто, общий)
 src/common/ipc.ts                имена IPC-каналов и типы сообщений main↔renderer
 src/common/store.ts              AksStore (ExtensionStore): clientId, concurrency, overrides, clusterInfo, endpoint
@@ -102,15 +102,15 @@ src/renderer/context-menu.ts     пункты меню для source azure-aks
 **Files:**
 - Create: дерево шаблона `freelensapp/freelens-example-extension@main` в корне репозитория. Без `.git`. Без примеров CRD: `examples/`, `integration/fixtures/v1alpha*`, `src/renderer/{api,details,menus,pages,icons}`, `src/common/store/*`.
 - Modify: `package.json` — поля `name: "freelens-aks-extension"`, `description`, `repository`, `author`, `version: "0.1.0-0"`. Убрать `publishConfig`. В `build` добавить `vite build --mode helper`, в `dev` — `dev:helper`. Добавить зависимости `@azure/msal-node` и `yaml` (точные версии, как в шаблоне).
-- Modify: `vite.config.mjs` — добавить `entryPoints.helper`: `entry: "src/helper/index.ts"`, `platform: "node"`, `external` как у main, без `hostModules` и react. Выход — `dist/helper.js`.
+- Modify: `vite.config.mjs` — добавить `entryPoints.helper`: `entry: "src/helper/index.ts"`, `platform: "node"`, `external` как у main, без `hostModules` и react. Выход — `dist/helper.mjs`.
 - Create: `src/main/index.ts`, `src/renderer/index.tsx`, `src/helper/index.ts` с пустыми классами или функциями.
 - Modify: `README.md`, `AGENTS.md` — короткое описание плагина и команды из шаблона.
 
 **Interfaces:**
-- Produces: `pnpm build` собирает `dist/main.js`, `dist/renderer.js` и `dist/helper.js`. Тестовая заглушка хоста `test/freelens-extensions.ts` остаётся.
+- Produces: `pnpm build` собирает `dist/main.js`, `dist/renderer.js` и `dist/helper.mjs`. Тестовая заглушка хоста `test/freelens-extensions.ts` остаётся.
 
 - [ ] **Step 1:** Пройти навык `plugins/freelens/skills/create-extension` из репозитория Freelens (`C:\Users\Alex\Desktop\freelens\plugins\freelens\skills\create-extension\SKILL.md`). Каждый файл шаблона отнести к группе keep, adapt, remove или rewrite.
-- [ ] **Step 2:** Добавить режим `helper` в `vite.config.mjs`. Проверка: `pnpm install && pnpm build`. Ожидается, что в `dist/` есть `main.js`, `renderer.js` и `helper.js`.
+- [ ] **Step 2:** Добавить режим `helper` в `vite.config.mjs`. Проверка: `pnpm install && pnpm build`. Ожидается, что в `dist/` есть `main.js`, `renderer.js` и `helper.mjs`.
 - [ ] **Step 3:** Запустить `pnpm type:check && pnpm test && pnpm biome:check && pnpm knip:check`. Всё должно быть зелёным. Удалённые примеры не должны оставлять мёртвых импортов.
 - [ ] **Step 3a:** В `.github/workflows/unit-tests.yaml` добавить матрицу `os: [macos-latest, windows-latest]` для `pnpm test`. Workflows шаблона, завязанные на Freelens-организацию (`claude*.yaml`, `release.yaml`, `npm-version.yaml`, `tag.yaml`), отнести к группе remove или adapt по навыку. Workflow `integration-tests.yaml` удалить вместе с примерами. Проверка: `pnpm dlx @action-validator/cli` или `actionlint`, если они доступны; иначе только `yamllint`.
 - [ ] **Step 4:** Установить плагин в Freelens из папки репозитория (Preferences → Extensions → путь к папке). Плагин должен активироваться без ошибок в логе main.
@@ -131,18 +131,33 @@ src/renderer/context-menu.ts     пункты меню для source azure-aks
 export type AuthMode = "entra" | "admin";
 export type ServerKind = "public" | "private";
 export interface AksCluster {
-  key: string; resourceId: string; name: string;
-  tenantId: string; tenantName: string; subscriptionId: string; subscriptionName: string;
-  resourceGroup: string; location: string; kubernetesVersion: string;
+  key: string;
+  resourceId: string;
+  name: string;
+  tenantId: string;
+  tenantName: string;
+  subscriptionId: string;
+  subscriptionName: string;
+  resourceGroup: string;
+  location: string;
+  kubernetesVersion: string;
   powerState: "Running" | "Stopped" | "Unknown";
-  aadManaged: boolean; aadLegacy: boolean; azureRbac: boolean;
-  localAccountsDisabled: boolean; privateCluster: boolean;
-  fqdn?: string; privateFqdn?: string;
-  accountIds: string[];          // homeAccountId учёток, которые видят кластер, в порядке входа
+  aadManaged: boolean;
+  aadLegacy: boolean;
+  azureRbac: boolean;
+  localAccountsDisabled: boolean;
+  privateCluster: boolean;
+  fqdn?: string;
+  privateFqdn?: string;
+  accountIds: string[]; // homeAccountId учёток, которые видят кластер, в порядке входа
 }
-export interface ClusterOverrides { mode?: AuthMode; server?: ServerKind; accountId?: string }
+export interface ClusterOverrides {
+  mode?: AuthMode;
+  server?: ServerKind;
+  accountId?: string;
+}
 export function selectAccount(c: AksCluster, o?: ClusterOverrides): string | undefined;
-export function availableModes(c: AksCluster): AuthMode[];            // порядок: entra, admin
+export function availableModes(c: AksCluster): AuthMode[]; // порядок: entra, admin
 export function selectAuthMode(c: AksCluster, o?: ClusterOverrides): AuthMode | undefined; // undefined = unavailable
 export function selectServerKind(c: AksCluster, o?: ClusterOverrides): ServerKind | undefined;
 export function authLabel(c: AksCluster, o?: ClusterOverrides): "entra" | "entra-azure-rbac" | "admin" | "unavailable";
@@ -174,20 +189,42 @@ export function authLabel(c: AksCluster, o?: ClusterOverrides): "entra" | "entra
 
 ```ts
 export type Fetch = typeof globalThis.fetch;
-export type GetArmToken = (tenantId: string | undefined) => Promise<string>;  // уже привязан к одной учётке; ArmClient создаётся на учётку
-export interface ArmTenant { tenantId: string; displayName: string }
-export interface ArmSubscription { subscriptionId: string; displayName: string; tenantId: string; state: string }
-export interface ArmManagedCluster { id: string; name: string; location: string; properties: Record<string, unknown> }
-export class ArmError extends Error { status: number; code?: string }
+export type GetArmToken = (tenantId: string | undefined) => Promise<string>; // уже привязан к одной учётке; ArmClient создаётся на учётку
+export interface ArmTenant {
+  tenantId: string;
+  displayName: string;
+}
+export interface ArmSubscription {
+  subscriptionId: string;
+  displayName: string;
+  tenantId: string;
+  state: string;
+}
+export interface ArmManagedCluster {
+  id: string;
+  name: string;
+  location: string;
+  properties: Record<string, unknown>;
+}
+export class ArmError extends Error {
+  status: number;
+  code?: string;
+}
 export class ArmClient {
   constructor(deps: { fetch: Fetch; getToken: GetArmToken; sleep?: (ms: number) => Promise<void>; timeoutMs?: number });
   listTenants(): Promise<ArmTenant[]>;
   listSubscriptions(tenantId: string): Promise<ArmSubscription[]>;
   listManagedClusters(tenantId: string, subscriptionId: string): Promise<ArmManagedCluster[]>;
-  listUserCredential(tenantId: string, resourceId: string, server: ServerKind): Promise<string>;  // base64 kubeconfig
+  listUserCredential(tenantId: string, resourceId: string, server: ServerKind): Promise<string>; // base64 kubeconfig
   listAdminCredential(tenantId: string, resourceId: string, server: ServerKind): Promise<string>;
 }
-export function toAksCluster(t: ArmTenant, s: ArmSubscription, m: ArmManagedCluster, key: string, accountId: string): AksCluster; // accountIds: [accountId]
+export function toAksCluster(
+  t: ArmTenant,
+  s: ArmSubscription,
+  m: ArmManagedCluster,
+  key: string,
+  accountId: string,
+): AksCluster; // accountIds: [accountId]
 ```
 
 - [ ] **Step 1: Написать падающие тесты** на фейковом `fetch`, который записывает запросы:
@@ -216,16 +253,28 @@ export function toAksCluster(t: ArmTenant, s: ArmSubscription, m: ArmManagedClus
 - Produces:
 
 ```ts
-export interface ClusterEndpoint { server: string; certificateAuthorityData: string }   // base64 CA
-export interface AdminSecret { clientCertificateData?: string; clientKeyData?: string; token?: string } // PEM, не base64
+export interface ClusterEndpoint {
+  server: string;
+  certificateAuthorityData: string;
+} // base64 CA
+export interface AdminSecret {
+  clientCertificateData?: string;
+  clientKeyData?: string;
+  token?: string;
+} // PEM, не base64
 export function parseAksKubeconfig(base64: string): { endpoint: ClusterEndpoint; secret: AdminSecret };
-export interface ExecTarget { execPath: string; helperPath: string; endpoint: string; nonce: string }
+export interface ExecTarget {
+  execPath: string;
+  helperPath: string;
+  endpoint: string;
+  nonce: string;
+}
 export function buildExecKubeconfig(name: string, clusterKey: string, ep: ClusterEndpoint, t: ExecTarget): string;
 export class KubeconfigWriter {
-  constructor(rootDir: string);                       // <extensionFolder>/kubeconfigs
+  constructor(rootDir: string); // <extensionFolder>/kubeconfigs
   pathFor(tenantId: string, clusterKey: string): string;
   write(tenantId: string, clusterKey: string, content: string): Promise<{ path: string; changed: boolean }>;
-  remove(tenantId: string, clusterKey: string): Promise<void>;   // отсутствие файла — не ошибка
+  remove(tenantId: string, clusterKey: string): Promise<void>; // отсутствие файла — не ошибка
   listKeys(): Promise<Array<{ tenantId: string; clusterKey: string }>>;
 }
 ```
@@ -253,18 +302,18 @@ export class KubeconfigWriter {
 - Produces:
 
 ```ts
-export const CHUNK_BYTES = 60_000;  // байт UTF-8, резать по границе символа (не разрывать суррогатную пару)
+export const CHUNK_BYTES = 60_000; // байт UTF-8, резать по границе символа (не разрывать суррогатную пару)
 export class SecretStore {
-  constructor(creds: Pick<Common.ExtensionCredentials, "isAvailable"|"get"|"set"|"delete"|"keys">);
+  constructor(creds: Pick<Common.ExtensionCredentials, "isAvailable" | "get" | "set" | "delete" | "keys">);
   isAvailable(): Promise<boolean>;
   readMsalCache(): Promise<string | undefined>;
-  writeMsalCache(serialized: string): Promise<void>;           // msal.cache.count + msal.cache.<i>, хвост старых чанков удаляется
+  writeMsalCache(serialized: string): Promise<void>; // msal.cache.count + msal.cache.<i>, хвост старых чанков удаляется
   getAdmin(clusterKey: string): Promise<AdminSecret | undefined>;
   setAdmin(clusterKey: string, s: AdminSecret): Promise<void>;
   deleteAdmin(clusterKey: string): Promise<void>;
-  getOrCreateNonce(): Promise<string>;                         // helper.nonce, 32 байта hex
+  getOrCreateNonce(): Promise<string>; // helper.nonce, 32 байта hex
   rotateNonce(): Promise<string>;
-  clearAll(): Promise<void>;                                   // все ключи плагина
+  clearAll(): Promise<void>; // все ключи плагина
 }
 ```
 
@@ -284,6 +333,64 @@ export class SecretStore {
 
 ---
 
+### Task 5b: Запасное хранилище на Electron `safeStorage`
+
+_(решение пользователя 2026-11-17)_ `Common.Credentials` есть только в Freelens после 2.0.0. В опубликованном 2.0.0 и в его `@freelensapp/extensions` этого API нет. На таком хосте плагин шифрует значения сам через Electron `safeStorage`, с той же защитой: DPAPI или Keychain. Если хост отдаёт `Common.Credentials`, плагин использует его.
+
+**Files:**
+
+- Create: `src/main/safe-storage-credentials.ts`, `src/main/credentials.ts`
+- Test: `src/main/safe-storage-credentials.test.ts`, `src/main/credentials.test.ts`
+
+**Interfaces:**
+
+- Consumes: `CredentialsLike` (Task 5, `src/main/secret-store.ts`).
+- Produces:
+
+```ts
+// safe-storage-credentials.ts
+export interface SafeStorageLike {
+  isEncryptionAvailable(): boolean;
+  encryptString(plain: string): Buffer;
+  decryptString(enc: Buffer): string;
+  getSelectedStorageBackend?(): string; // только Linux
+}
+export const LINUX_BACKENDS = ["gnome_libsecret", "kwallet", "kwallet5", "kwallet6"];
+export class SafeStorageCredentials implements CredentialsLike {
+  constructor(deps: { safeStorage: SafeStorageLike; filePath: string; platform: NodeJS.Platform });
+}
+// credentials.ts
+export function resolveCredentials(deps: {
+  hostCredentials?: { forExtension(ext: object): CredentialsLike }; // Common.Credentials, если есть
+  extension: object;
+  safeStorage: SafeStorageLike;
+  folder: string;
+  platform: NodeJS.Platform;
+}): Promise<{ credentials: CredentialsLike; source: "host" | "safeStorage" }>;
+```
+
+- [ ] **Step 1: Написать падающие тесты `safe-storage-credentials.test.ts`.** Использовать фейк `safeStorage` (encrypt = reverse + префикс) и временный каталог.
+  - `set`, затем `get` возвращает значение. Файл `<folder>/credentials.json` существует, его содержимое не содержит открытого значения. На POSIX права файла `0600`.
+  - Пять методов ведут себя как `Credentials` из C5:
+    - `keys()` отсортирован;
+    - `delete` отсутствующего ключа не ошибка;
+    - ключ вне `^[A-Za-z0-9._-]{1,128}$` или значение больше 65536 байт UTF-8 дают `TypeError`;
+    - тексты ошибок не содержат ни значения, ни ключа.
+  - `isAvailable()`: `isEncryptionAvailable() === false` → `false`. На `linux` с backend `basic_text` → `false`, с `gnome_libsecret` → `true`. Если `isAvailable()` равен `false`, остальные методы отклоняются.
+  - 20 параллельных `set` без `await` между ними: все значения на месте, файл читается. Записи сериализуются, запись атомарная (temp + rename).
+  - Повреждённый файл: все методы отклоняются с ошибкой без содержимого. Файл не перезаписывается.
+- [ ] **Step 2: Написать падающие тесты `credentials.test.ts`.**
+  - Если `hostCredentials` есть, результат — `source: "host"`. Существующий `credentials.json` удаляется, потому что старые значения больше не нужны и не должны лежать на диске.
+  - Если `hostCredentials` нет, результат — `source: "safeStorage"`, файл `<folder>/credentials.json`.
+- [ ] **Step 3:** Запустить `pnpm vitest run src/main/safe-storage-credentials.test.ts src/main/credentials.test.ts`, ожидается FAIL.
+- [ ] **Step 4:** Реализовать. Формат файла: `{ "version": 1, "values": { "<key>": "<base64 ciphertext>" } }`. Записи идут цепочкой promise. Каталог создаётся с правами `0700`.
+- [ ] **Step 5:** Запустить снова, ожидается PASS. Затем полный набор проверок.
+- [ ] **Step 6:** Commit `feat(secrets): safeStorage fallback when the host has no Credentials`.
+
+Task 10 подключает это так: `resolveCredentials({ hostCredentials: (Common as any).Credentials, extension: this, safeStorage: electron.safeStorage, folder, platform: process.platform })`. Тип хоста проверяется во время выполнения. Источник хранилища показывается в статусе.
+
+---
+
 ### Task 6: Протокол, HelperServer и helper
 
 **Files:**
@@ -295,8 +402,16 @@ export class SecretStore {
 
 ```ts
 // protocol.ts — без импортов хоста
-export interface HelperRequest { nonce: string; clusterKey: string }
-export interface ExecCredentialStatus { token?: string; clientCertificateData?: string; clientKeyData?: string; expirationTimestamp?: string }
+export interface HelperRequest {
+  nonce: string;
+  clusterKey: string;
+}
+export interface ExecCredentialStatus {
+  token?: string;
+  clientCertificateData?: string;
+  clientKeyData?: string;
+  expirationTimestamp?: string;
+}
 export type HelperResponse = { ok: true; status: ExecCredentialStatus } | { ok: false; error: string };
 export function execCredential(status: ExecCredentialStatus): object; // { apiVersion:"client.authentication.k8s.io/v1", kind:"ExecCredential", status }
 // Один запрос = одна строка JSON + "\n", один ответ = одна строка JSON + "\n".
@@ -304,19 +419,32 @@ export function execCredential(status: ExecCredentialStatus): object; // { apiVe
 // helper-server.ts
 export type Resolve = (clusterKey: string) => Promise<ExecCredentialStatus>;
 export function endpointPath(platform: NodeJS.Platform, base: string, endpointId: string): string; // бросает, если > 100 байт на POSIX
-export function prepareEndpointDir(path: string, uid: number): Promise<"ok" | "unsafe">;           // mkdir 0700 + lstat-проверки
+export function prepareEndpointDir(path: string, uid: number): Promise<"ok" | "unsafe">; // mkdir 0700 + lstat-проверки
 export class EndpointInUseError extends Error {}
 export class HelperServer {
-  constructor(deps: { endpoint: string; getNonce: () => string; resolve: Resolve; isKnown: (key: string) => boolean;
-                      watchdogMs?: number /* 300_000 */ });
-  start(): Promise<void>;   // на POSIX удаляет устаревший socket-файл перед listen; EADDRINUSE → EndpointInUseError
-  stop(): Promise<void>;    // останавливает и watchdog
+  constructor(deps: {
+    endpoint: string;
+    getNonce: () => string;
+    resolve: Resolve;
+    isKnown: (key: string) => boolean;
+    watchdogMs?: number /* 300_000 */;
+  });
+  start(): Promise<void>; // на POSIX удаляет устаревший socket-файл перед listen; EADDRINUSE → EndpointInUseError
+  stop(): Promise<void>; // останавливает и watchdog
 }
 
 // helper/index.ts
-export async function runHelper(argv: string[], env: Record<string, string | undefined>,
-  io: { connect: (endpoint: string) => import("node:net").Socket; stdout: (s: string) => void; stderr: (s: string) => void;
-        sleep: (ms: number) => Promise<void>; now: () => number }): Promise<number>; // код выхода
+export async function runHelper(
+  argv: string[],
+  env: Record<string, string | undefined>,
+  io: {
+    connect: (endpoint: string) => import("node:net").Socket;
+    stdout: (s: string) => void;
+    stderr: (s: string) => void;
+    sleep: (ms: number) => Promise<void>;
+    now: () => number;
+  },
+): Promise<number>; // код выхода
 ```
 
 - [ ] **Step 1: Написать падающие тесты** для `HelperServer` на настоящем `net`-сервере. Endpoint: на POSIX — socket во временном каталоге, на win32 — `\\.\pipe\freelens-aks-test-<random>`.
@@ -336,7 +464,7 @@ export async function runHelper(argv: string[], env: Record<string, string | und
   - Ответ `ok:false` — код 1, текст ошибки в stderr. Stdout пуст.
 - [ ] **Step 3:** Запустить `pnpm vitest run src/main/helper-server.test.ts src/helper/index.test.ts`, ожидается FAIL.
 - [ ] **Step 4:** Реализовать. Нижняя часть `src/helper/index.ts` вызывает `runHelper(process.argv.slice(2), process.env, realIo)` и `process.exit(code)`. Этот блок выполняется только при запуске файла как скрипта, а не при импорте в тесте: сравнить `import.meta.url` с `process.argv[1]`. Добавить флаг `--self-test`: печатает `ok`, код 0.
-- [ ] **Step 5:** Запустить снова, ожидается PASS. Затем `pnpm build && ELECTRON_RUN_AS_NODE=1 node dist/helper.js --self-test` должен напечатать `ok`.
+- [ ] **Step 5:** Запустить снова, ожидается PASS. Затем `pnpm build && ELECTRON_RUN_AS_NODE=1 node dist/helper.mjs --self-test` должен напечатать `ok`.
 - [ ] **Step 6:** Commit `feat(helper): exec credential helper and local server`.
 
 ---
@@ -355,18 +483,33 @@ export async function runHelper(argv: string[], env: Record<string, string | und
 export const AZURE_CLI_CLIENT_ID = "04b07795-8ddb-461a-bbee-02f9e1bf7b46";
 export const ARM_SCOPE = "https://management.azure.com/.default";
 export const AKS_SCOPE = "6dae42f8-4368-4678-94ff-3960e28e3630/.default";
-export class NeedsSignInError extends Error { accountId?: string; tenantId?: string }
-export interface AccessToken { token: string; expiresOn: Date }
-export interface AccountInfo { accountId: string; username: string; homeTenantId: string } // accountId = homeAccountId
+export class NeedsSignInError extends Error {
+  accountId?: string;
+  tenantId?: string;
+}
+export interface AccessToken {
+  token: string;
+  expiresOn: Date;
+}
+export interface AccountInfo {
+  accountId: string;
+  username: string;
+  homeTenantId: string;
+} // accountId = homeAccountId
 export class AuthService {
-  constructor(deps: { clientId: string; secrets: SecretStore; openBrowser: (url: string) => Promise<void>;
-                      getOrder: () => string[]; setOrder: (ids: string[]) => void;   // порядок входа, хранится в AksStore
-                      createApp?: (cfg: import("@azure/msal-node").Configuration) => import("@azure/msal-node").PublicClientApplication });
-  addAccount(): Promise<AccountInfo>;                                   // interactive, prompt select_account, loopback
-  signInTenant(accountId: string, tenantId: string): Promise<void>;     // interactive, loginHint = username учётки
-  accounts(): Promise<AccountInfo[]>;                                   // в порядке входа
+  constructor(deps: {
+    clientId: string;
+    secrets: SecretStore;
+    openBrowser: (url: string) => Promise<void>;
+    getOrder: () => string[];
+    setOrder: (ids: string[]) => void; // порядок входа, хранится в AksStore
+    createApp?: (cfg: import("@azure/msal-node").Configuration) => import("@azure/msal-node").PublicClientApplication;
+  });
+  addAccount(): Promise<AccountInfo>; // interactive, prompt select_account, loopback
+  signInTenant(accountId: string, tenantId: string): Promise<void>; // interactive, loginHint = username учётки
+  accounts(): Promise<AccountInfo[]>; // в порядке входа
   getToken(scope: string, accountId: string, tenantId?: string): Promise<AccessToken>; // silent; interaction_required → NeedsSignInError
-  signOut(accountId: string): Promise<{ last: boolean }>;               // removeAccount; last → secrets.clearAll()
+  signOut(accountId: string): Promise<{ last: boolean }>; // removeAccount; last → secrets.clearAll()
 }
 ```
 
@@ -401,10 +544,14 @@ export class AuthService {
 
 ```ts
 export class CredentialBroker {
-  constructor(deps: { auth: Pick<AuthService,"getToken">; armFor: (accountId: string) => Pick<ArmClient,"listAdminCredential">;
-                      secrets: SecretStore;
-                      getCluster: (key: string) => AksCluster | undefined; getOverrides: (key: string) => ClusterOverrides | undefined;
-                      onNeedsSignIn: (accountId: string, tenantId?: string) => void });
+  constructor(deps: {
+    auth: Pick<AuthService, "getToken">;
+    armFor: (accountId: string) => Pick<ArmClient, "listAdminCredential">;
+    secrets: SecretStore;
+    getCluster: (key: string) => AksCluster | undefined;
+    getOverrides: (key: string) => ClusterOverrides | undefined;
+    onNeedsSignIn: (accountId: string, tenantId?: string) => void;
+  });
   resolve(clusterKey: string): Promise<ExecCredentialStatus>;
   resetAdmin(clusterKey: string): Promise<void>;
 }
@@ -442,40 +589,57 @@ export class CredentialBroker {
 ```ts
 // store.ts
 export interface AksStoreModel {
-  clientId: string; concurrency: number;
-  accountOrder: string[];                                   // homeAccountId в порядке входа (не секрет, в Credentials не кладётся)
-  endpointId?: string;                                      // 16 hex, общий для win32 и POSIX 
-  clusters: Record<string, AksCluster>;                     // последний список, пишется после каждого refresh
+  clientId: string;
+  concurrency: number;
+  accountOrder: string[]; // homeAccountId в порядке входа (не секрет, в Credentials не кладётся)
+  endpointId?: string; // 16 hex, общий для win32 и POSIX
+  clusters: Record<string, AksCluster>; // последний список, пишется после каждого refresh
   overrides: Record<string, ClusterOverrides>;
   clusterInfo: Record<string, { endpoints: Partial<Record<ServerKind, ClusterEndpoint>>; error?: string }>;
   lastRefresh?: string;
 }
-export class AksStore extends Common.Store.ExtensionStore<AksStoreModel> { /* observable поля + fromStore/toJSON, как в шаблоне */ }
+export class AksStore extends Common.Store.ExtensionStore<AksStoreModel> {
+  /* observable поля + fromStore/toJSON, как в шаблоне */
+}
 
 // discovery.ts
-export interface TenantStatus { tenantId: string; displayName: string; state: "ok" | "needs-sign-in" | "error"; error?: string }
+export interface TenantStatus {
+  tenantId: string;
+  displayName: string;
+  state: "ok" | "needs-sign-in" | "error";
+  error?: string;
+}
 export interface DiscoveryResult {
-  clusters: AksCluster[];                                                 // слиты по key, accountIds — объединение в порядке входа
+  clusters: AksCluster[]; // слиты по key, accountIds — объединение в порядке входа
   accounts: Array<{ accountId: string; username: string; tenants: TenantStatus[] }>;
 }
 export class DiscoveryService {
-  constructor(deps: { accounts: () => Promise<AccountInfo[]>; armFor: (accountId: string) => ArmClient;
-                      clusterKey: (resourceId: string) => string; concurrency: number;
-                      getInfo: (key: string) => AksStoreModel["clusterInfo"][string] | undefined;
-                      setInfo: (key: string, v: AksStoreModel["clusterInfo"][string]) => void;
-                      getOverrides: (key: string) => ClusterOverrides | undefined });
+  constructor(deps: {
+    accounts: () => Promise<AccountInfo[]>;
+    armFor: (accountId: string) => ArmClient;
+    clusterKey: (resourceId: string) => string;
+    concurrency: number;
+    getInfo: (key: string) => AksStoreModel["clusterInfo"][string] | undefined;
+    setInfo: (key: string, v: AksStoreModel["clusterInfo"][string]) => void;
+    getOverrides: (key: string) => ClusterOverrides | undefined;
+  });
   refresh(): Promise<DiscoveryResult>;
-  refreshClusterConfig(c: AksCluster): Promise<void>;   // принудительно заново получить server/CA
+  refreshClusterConfig(c: AksCluster): Promise<void>; // принудительно заново получить server/CA
 }
 
 // catalog.ts
 export class AksCatalog {
   readonly entities: import("mobx").IObservableArray<Common.Catalog.KubernetesCluster>;
-  constructor(deps: { writer: KubeconfigWriter; exec: () => Promise<ExecTarget>; usernameOf: (accountId: string) => string;
-                      getInfo: (key: string) => AksStoreModel["clusterInfo"][string] | undefined;
-                      getOverrides: (key: string) => ClusterOverrides | undefined; isConnected: (key: string) => boolean });
-  apply(clusters: AksCluster[]): Promise<void>;       // добавить/обновить/удалить
-  clear(): Promise<void>;                               // при выходе: disconnect + удалить всё
+  constructor(deps: {
+    writer: KubeconfigWriter;
+    exec: () => Promise<ExecTarget>;
+    usernameOf: (accountId: string) => string;
+    getInfo: (key: string) => AksStoreModel["clusterInfo"][string] | undefined;
+    getOverrides: (key: string) => ClusterOverrides | undefined;
+    isConnected: (key: string) => boolean;
+  });
+  apply(clusters: AksCluster[]): Promise<void>; // добавить/обновить/удалить
+  clear(): Promise<void>; // при выходе: disconnect + удалить всё
   find(key: string): AksCluster | undefined;
 }
 ```
@@ -522,25 +686,35 @@ export class AksCatalog {
 - Produces (`src/common/ipc.ts`):
 
 ```ts
-export const IPC = { status: "aks:status", addAccount: "aks:add-account", signInTenant: "aks:sign-in-tenant",
-  signOut: "aks:sign-out" /* (accountId) */, refresh: "aks:refresh",
-  refreshCluster: "aks:refresh-cluster", resetAdmin: "aks:reset-admin", setOverrides: "aks:set-overrides",
-  statusChanged: "aks:status-changed" } as const;
+export const IPC = {
+  status: "aks:status",
+  addAccount: "aks:add-account",
+  signInTenant: "aks:sign-in-tenant",
+  signOut: "aks:sign-out" /* (accountId) */,
+  refresh: "aks:refresh",
+  refreshCluster: "aks:refresh-cluster",
+  resetAdmin: "aks:reset-admin",
+  setOverrides: "aks:set-overrides",
+  statusChanged: "aks:status-changed",
+} as const;
 export interface AksStatus {
-  storage: "available" | "unavailable"; helper: "ok" | "failed";
+  storage: "available" | "unavailable";
+  helper: "ok" | "failed";
   accounts: DiscoveryResult["accounts"];
-  lastRefresh?: string; refreshing: boolean; error?: string;
+  lastRefresh?: string;
+  refreshing: boolean;
+  error?: string;
 }
 ```
 
 - `src/main/self-test.ts`: `export async function selfTestHelper(execPath: string, helperPath: string, spawn = child_process.spawn): Promise<boolean>`. Запускает `execPath helperPath --self-test` с env `{...process.env, ELECTRON_RUN_AS_NODE: "1", NODE_OPTIONS: ""}`, таймаут 10 с.
-- `src/main/self-test.ts`: `export async function installHelper(src: string, dest: string): Promise<boolean>` — копирует `dist/helper.js` в `<folder>/bin/helper.js` через temp и rename, только если байты отличаются; возвращает `true`, если файл изменился. Возвращает `true` только для stdout `ok` и кода 0.
+- `src/main/self-test.ts`: `export async function installHelper(src: string, dest: string): Promise<boolean>` — копирует `dist/helper.mjs` в `<folder>/bin/helper.mjs` через temp и rename, только если байты отличаются; возвращает `true`, если файл изменился. Возвращает `true` только для stdout `ok` и кода 0.
 
 - [ ] **Step 1: Написать падающий тест `self-test.test.ts`** с фейковым `spawn`: `ok` и код 0 дают `true`; код 9 даёт `false`; таймаут даёт `false`; env содержит `SystemRoot`/`PATH` из `process.env` и `NODE_OPTIONS: ""`. `installHelper` во временном каталоге: первая установка даёт `true`, повтор с теми же байтами даёт `false` и не меняет `mtimeMs`.
 - [ ] **Step 2:** Запустить `pnpm vitest run src/main/self-test.test.ts`, ожидается FAIL. Реализовать. Запустить снова, ожидается PASS.
 - [ ] **Step 3:** Реализовать `AksMain.onActivate` в таком порядке:
   1. `secrets = new SecretStore(Common.Credentials.forExtension(this))`. `folder = await this.getExtensionFileFolder()`. Загрузить `AksStore`. Если `secrets.isAvailable()` возвращает `false`, пропустить шаги 3–5, но зарегистрировать IPC (шаг 6) со статусом `storage: "unavailable"`.
-  2. `helperPath = <folder>/bin/helper.js`. Вызвать `installHelper(join(import.meta.dirname, "helper.js"), helperPath)`, затем `selfTestHelper(process.execPath, helperPath)`.
+  2. `helperPath = <folder>/bin/helper.mjs`. Вызвать `installHelper(join(import.meta.dirname, "helper.mjs"), helperPath)`, затем `selfTestHelper(process.execPath, helperPath)`.
   3. Endpoint: при отсутствии `store.endpointId` создать его (8 байт hex) и сохранить. На POSIX вызвать `prepareEndpointDir`; результат `"unsafe"` → новый `endpointId`. Затем `HelperServer.start()` с `getNonce` из `secrets.getOrCreateNonce()`; значение получить заранее и обновлять при `rotateNonce`. `EndpointInUseError` → новый `endpointId`, повторить один раз, затем переписать все kubeconfig (шаг 5) и отразить событие в статусе.
   4. `this.addCatalogSource("clusters", catalog.entities)`.
   5. Переписать kubeconfig всех известных кластеров (`catalog.apply(Object.values(store.clusters))`). Если `accounts()` не пуст, выполнить `refresh()` без интерактива. `armFor(accountId)` создаёт и кэширует `ArmClient` с `getToken: t => auth.getToken(ARM_SCOPE, accountId, t)`.
@@ -549,11 +723,7 @@ export interface AksStatus {
      - `signInTenant(accountId, tenantId)`: `auth.signInTenant`, затем `refresh()`.
      - `signOut(accountId)`: сначала `auth.signOut(accountId)`.
        - Если результат `last`: `catalog.clear()`, затем `secrets.rotateNonce()`; новый nonce сразу передаётся серверу.
-       - Иначе: `refresh()`, затем `catalog.apply`. После этого удалить admin-кэш (`secrets.deleteAdmin`) у кластеров, которые пропали из списка.
-     - `setOverrides`: сохранить в store, затем `catalog.apply` для этого кластера (файл перепишется, если сменился сервер). Вызовов ARM нет.
-     - `resetAdmin`: `broker.resetAdmin`. В ответе UI получает текст «takes effect after reconnect».
-     - `refreshCluster`: `broker.resetAdmin`, затем `discovery.refreshClusterConfig`, затем `catalog.apply`.
-     - Каждый `refresh()` сохраняет `store.clusters`.
+       - Иначе: `refresh()`, затем `catalog.apply`. После этого удалить admin-кэш (`secrets.deleteAdmin`) у кластеров, которые пропали из списка. - `setOverrides`: сохранить в store, затем `catalog.apply` для этого кластера (файл перепишется, если сменился сервер). Вызовов ARM нет. - `resetAdmin`: `broker.resetAdmin`. В ответе UI получает текст «takes effect after reconnect». - `refreshCluster`: `broker.resetAdmin`, затем `discovery.refreshClusterConfig`, затем `catalog.apply`. - Каждый `refresh()` сохраняет `store.clusters`.
   7. Браузер для входа открывать через `shell.openExternal` из `electron` (main-бандл держит `electron` внешним).
   8. `onDeactivate`: `HelperServer.stop()`, снять обработчики IPC и источник каталога. Kubeconfig-файлы не удалять: подключённые кластеры должны пережить перезагрузку плагина.
 - [ ] **Step 3a:** Вынести обработчики IPC в функцию `createHandlers(deps)` в `src/main/handlers.ts` и проверить тестом `src/main/handlers.test.ts` на фейках:
@@ -579,10 +749,15 @@ export interface AksStatus {
 
 ```ts
 // context-menu.ts
-export interface MenuDeps { navigate: (path: string) => void; resetAdmin: (key: string) => Promise<void> }
-export function aksMenuItems(entity: { getId(): string; metadata: { source?: string; labels: Record<string,string> } }, deps: MenuDeps):
-  Array<{ title: string; icon: string; onClick: () => void }>;
-export function registerContextMenu(deps: MenuDeps): () => void;   // возвращает disposer (off обработчика)
+export interface MenuDeps {
+  navigate: (path: string) => void;
+  resetAdmin: (key: string) => Promise<void>;
+}
+export function aksMenuItems(
+  entity: { getId(): string; metadata: { source?: string; labels: Record<string, string> } },
+  deps: MenuDeps,
+): Array<{ title: string; icon: string; onClick: () => void }>;
+export function registerContextMenu(deps: MenuDeps): () => void; // возвращает disposer (off обработчика)
 ```
 
 - [ ] **Step 1: Написать падающие тесты:**

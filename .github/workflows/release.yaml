@@ -1,0 +1,80 @@
+name: Release
+
+# A tag vX.Y.Z whose version matches package.json builds, tests and packs the
+# extension, then publishes the tarball and its SHA-256 as a GitHub Release.
+# The tarball is plain JavaScript: one file serves macOS, Linux and Windows.
+on:
+  push:
+    tags:
+      - v*.*.*
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: release
+
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Setup node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - name: Setup pnpm
+        run: corepack enable
+
+      - name: Check that the tag matches package.json
+        shell: bash
+        run: |
+          version="$(node -p 'require("./package.json").version')"
+          if [ "v${version}" != "${GITHUB_REF_NAME}" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match package.json version ${version}"
+            exit 1
+          fi
+          echo "VERSION=${version}" >> "${GITHUB_ENV}"
+
+      - name: Install pnpm dependencies
+        run: pnpm install --color=always --frozen-lockfile
+
+      - name: Build
+        run: pnpm --color=always build
+
+      - name: Test
+        run: pnpm --color=always test:unit
+
+      - name: Type check
+        run: pnpm --color=always type:check
+
+      - name: Pack
+        shell: bash
+        run: |
+          pnpm pack
+          tarball="freelens-aks-extension-${VERSION}.tgz"
+          test -f "${tarball}"
+          sha256sum "${tarball}" > "${tarball}.sha256"
+          echo "TARBALL=${tarball}" >> "${GITHUB_ENV}"
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          prerelease=()
+          if [[ "${VERSION}" == *-* ]]; then prerelease=(--prerelease); fi
+          gh release create "${GITHUB_REF_NAME}" "${TARBALL}" "${TARBALL}.sha256" \
+            --title "${GITHUB_REF_NAME}" \
+            --verify-tag \
+            --generate-notes \
+            "${prerelease[@]}" \
+            --notes "Install in Freelens: Extensions, enter the path to the downloaded \`${TARBALL}\`, Install. Tested on macOS and Linux; Windows is not tested yet."

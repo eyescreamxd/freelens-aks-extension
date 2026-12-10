@@ -1,0 +1,5 @@
+# GitHub-hosted runner labels newer than the pinned actionlint knows. Listing one
+# here makes actionlint accept it instead of reporting an unknown label.
+self-hosted-runner:
+  labels:
+    - ubuntu-26.04-arm
