@@ -5,6 +5,7 @@ export const IPC = {
   status: "aks:status",
   addAccount: "aks:add-account",
   signInTenant: "aks:sign-in-tenant",
+  cancelSignIn: "aks:cancel-sign-in",
   signOut: "aks:sign-out" /* (accountId) */,
   refresh: "aks:refresh",
   refreshCluster: "aks:refresh-cluster",

@@ -153,6 +153,22 @@ describe("KubeconfigWriter", () => {
     await rm(join(root, ".."), { recursive: true, force: true });
   });
 
+  it("pruneEmptyDirs removes empty tenant folders and keeps every folder with something in it", async () => {
+    await writer.write(T1, K1, "a: 1\n");
+    await writer.write(T2, K2, "a: 2\n");
+    await writer.remove(T2, K2);
+    await mkdir(join(root, "not-a-tenant"));
+    await writer.pruneEmptyDirs();
+    expect((await readdir(root)).sort()).toEqual([T1, "not-a-tenant"].sort());
+    await writer.remove(T1, K1);
+    await writer.pruneEmptyDirs();
+    expect(await readdir(root)).toEqual(["not-a-tenant"]);
+  });
+
+  it("pruneEmptyDirs does nothing when the root folder does not exist", async () => {
+    await expect(writer.pruneEmptyDirs()).resolves.toBeUndefined();
+  });
+
   it("writes, then skips identical content", async () => {
     const first = await writer.write(T1, K1, "a: 1\n");
     expect(first).toEqual({ path: join(root, T1, `${K1}.yaml`), changed: true });

@@ -122,6 +122,12 @@ describe("PreferencesView", () => {
     expect(screen.getByText("Refresh failed")).toBeTruthy();
   });
 
+  it("offers to cancel a sign-in in progress", async () => {
+    const { client } = renderWith(status({ signingIn: true }));
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+    expect(client.invoke).toHaveBeenCalledWith(IPC.cancelSignIn);
+  });
+
   it("shows where secrets are stored", async () => {
     renderWith(status({ storageSource: "safeStorage" }));
     expect(await screen.findByText("Secrets are kept in the OS keychain (Electron safeStorage)")).toBeTruthy();

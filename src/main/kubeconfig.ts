@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { chmod, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, readFile, rm, rmdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parse, stringify } from "yaml";
 import { isClusterKey, isTenantId } from "../common/model";
@@ -150,6 +150,24 @@ export class KubeconfigWriter {
 
   async remove(tenantId: string, clusterKey: string): Promise<void> {
     await rm(this.pathFor(tenantId, clusterKey), { force: true });
+  }
+
+  /**
+   * Removes the tenant folders that no longer hold a kubeconfig, whose names would still show which tenants the user
+   * had. `rmdir` removes only an empty folder, so a folder that holds anything stays.
+   */
+  async pruneEmptyDirs(): Promise<void> {
+    let tenants;
+    try {
+      tenants = await readdir(this.rootDir, { withFileTypes: true });
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return;
+      throw e;
+    }
+    for (const tenant of tenants) {
+      if (!tenant.isDirectory() || !isTenantId(tenant.name)) continue;
+      await rmdir(join(this.rootDir, tenant.name)).catch(() => undefined);
+    }
   }
 
   async listKeys(): Promise<Array<{ tenantId: string; clusterKey: string }>> {
