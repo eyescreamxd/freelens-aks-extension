@@ -56,7 +56,9 @@ sign out of every account to remove it.
 
 1. Open Preferences → Azure AKS and press Add account. The system browser opens the Entra ID
    sign-in, with MFA if the tenant asks for it. An account can sign in to further tenants from the
-   tenant list under it, where a tenant that needs a new sign-in is marked.
+   tenant list under it, where a tenant that needs a new sign-in is marked. A sign-in opened in the
+   wrong browser can be finished by opening its link in the right one, or stopped with Cancel;
+   without either, it gives up after 5 minutes.
 2. The extension lists every AKS cluster the account sees, in every tenant and subscription, in
    Catalog → Clusters. Refresh lists them again; the list is also refreshed when Freelens starts.
 3. Connect a cluster from the catalog. The credentials are fetched at that moment, not when the

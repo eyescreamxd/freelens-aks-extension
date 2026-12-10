@@ -1,5 +1,8 @@
+import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { openEndpoint, ROTATION_FAILED, rotateIfReassigned } from "./endpoint";
+import { openEndpoint, ROTATION_FAILED, rotateIfReassigned, sweepStaleEndpointDirs } from "./endpoint";
 import { EndpointInUseError } from "./helper-server";
 
 function setup(opts: { platform?: NodeJS.Platform; id?: string; unsafe?: number; inUse?: number; fail?: Error } = {}) {
@@ -131,5 +134,37 @@ describe("rotateIfReassigned", () => {
     });
     expect(result).toEqual({ error: ROTATION_FAILED });
     expect(stop).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe.skipIf(process.platform === "win32")("sweepStaleEndpointDirs", () => {
+  it("removes the empty socket folders of earlier endpoints and keeps the current one and anything else", async () => {
+    const base = await mkdtemp(join(tmpdir(), "aks-sweep-"));
+    try {
+      const current = join(base, `flaks-${"a".repeat(16)}`);
+      await mkdir(current, { mode: 0o700 });
+      await mkdir(join(base, `flaks-${"b".repeat(16)}`), { mode: 0o700 });
+      await mkdir(join(base, `flaks-${"c".repeat(16)}`), { mode: 0o700 });
+      await writeFile(join(base, `flaks-${"c".repeat(16)}`, "s.sock"), "");
+      await mkdir(join(base, "flaks-other"), { mode: 0o700 });
+      await mkdir(join(base, "elsewhere"));
+      await symlink(join(base, "elsewhere"), join(base, `flaks-${"d".repeat(16)}`));
+      await sweepStaleEndpointDirs(base, current, process.getuid?.());
+      expect((await readdir(base)).sort()).toEqual(
+        [
+          "elsewhere",
+          `flaks-${"a".repeat(16)}`,
+          `flaks-${"c".repeat(16)}`,
+          `flaks-${"d".repeat(16)}`,
+          "flaks-other",
+        ].sort(),
+      );
+    } finally {
+      await rm(base, { recursive: true, force: true });
+    }
+  });
+
+  it("does nothing when the base folder cannot be read", async () => {
+    await expect(sweepStaleEndpointDirs(join(tmpdir(), "aks-missing-base-x"), "/nowhere", 0)).resolves.toBeUndefined();
   });
 });
