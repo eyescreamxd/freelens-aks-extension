@@ -117,14 +117,17 @@ describe("PreferencesView", () => {
   it("explains a failed helper, the sign-in in progress, notice and error", async () => {
     renderWith(status({ helper: "failed", signingIn: true, notice: "Endpoint reassigned", error: "Refresh failed" }));
     expect(await screen.findByText(/Credential helper could not start \(ELECTRON_RUN_AS_NODE\)/)).toBeTruthy();
-    expect(screen.getByText("Signing in… complete the sign-in in your browser")).toBeTruthy();
+    expect(screen.getByText("Waiting for the sign-in in your browser")).toBeTruthy();
     expect(screen.getByText("Endpoint reassigned")).toBeTruthy();
     expect(screen.getByText("Refresh failed")).toBeTruthy();
   });
 
-  it("offers to cancel a sign-in in progress", async () => {
+  it("shows a sign-in in progress as a banner that says what to do, with a button to cancel it", async () => {
     const { client } = renderWith(status({ signingIn: true }));
-    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+    const banner = await screen.findByRole("status");
+    expect(within(banner).getByText("Waiting for the sign-in in your browser")).toBeTruthy();
+    expect(within(banner).getByText(/Copy its address to the right browser/)).toBeTruthy();
+    fireEvent.click(within(banner).getByRole("button", { name: "Cancel sign-in" }));
     expect(client.invoke).toHaveBeenCalledWith(IPC.cancelSignIn);
   });
 
