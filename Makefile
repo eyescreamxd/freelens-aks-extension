@@ -12,15 +12,29 @@ RUN := $(if $(MISE),mise exec --,)
 PNPM := $(RUN) pnpm
 
 # Folders scanned by `make secrets-scan` (acceptance check). ~/.kube is left out
-# on purpose: it holds the user's own kubeconfigs and kubectl's caches. Narrow
-# SCAN_DIRS to the extension's folder if other kubeconfigs live in the Freelens data.
-ifeq ($(shell uname -s),Darwin)
+# by default: it holds the user's own kubeconfigs, with their own secrets. Pass
+# SCAN_KUBE=1 to add it when it has none. Narrow SCAN_DIRS to the extension's
+# folder if other kubeconfigs live in the Freelens data.
+UNAME := $(shell uname -s)
+ifeq ($(UNAME),Darwin)
 FREELENS_DATA ?= $(HOME)/Library/Application Support/Freelens
+else ifneq ($(filter MINGW% MSYS% CYGWIN%,$(UNAME)),)
+FREELENS_DATA ?= $(APPDATA)/Freelens
 else
 FREELENS_DATA ?= $(HOME)/.config/Freelens
 endif
 SCAN_DIRS ?= "$(FREELENS_DATA)"
+ifeq ($(SCAN_KUBE),1)
+SCAN_DIRS += "$(HOME)/.kube"
+endif
 SECRET_PATTERN := client-key-data|client-certificate-data|BEGIN RSA PRIVATE|BEGIN EC PRIVATE|BEGIN PRIVATE KEY|refresh_token|"secret"
+# The extension's own files are also checked for a token. A bare "token" is not
+# searched in the rest of the data folder, where Chromium names files after it.
+EXTENSION_DIRS := "$(FREELENS_DATA)/extension_data" "$(FREELENS_DATA)/extension-store/freelens-aks-extension"
+TOKEN_PATTERN := (^|[[:space:]])token:|"access_?[tT]oken"|"refresh_?[tT]oken"|"id_?[tT]oken"
+# Skipped: installed extension bundles and Chromium's caches of them, whose code
+# names the patterns, and kubectl's discovery caches, which list the `secrets` kind.
+SCAN_EXCLUDES := --exclude-dir=extensions --exclude-dir=Cache --exclude-dir="Code Cache" --exclude-dir=discovery
 
 .PHONY: help setup install build dev test typecheck lint lint-fix knip check verify pack clean clean-all secrets-scan
 
@@ -69,7 +83,7 @@ clean: ## Remove dist/
 clean-all: ## Remove dist/, generated declarations, node_modules and tarballs
 	$(PNPM) clean:all
 
-secrets-scan: ## Acceptance: no secret material in the Freelens data (SCAN_DIRS)
+secrets-scan: ## Acceptance: no secret material in the Freelens data (SCAN_DIRS; SCAN_KUBE=1 adds ~/.kube)
 	@echo "Scanning: $(SCAN_DIRS)"
-	@found=$$(grep -rlE '$(SECRET_PATTERN)' $(SCAN_DIRS) 2>/dev/null); \
+	@found=$$( { grep -rlE $(SCAN_EXCLUDES) '$(SECRET_PATTERN)' $(SCAN_DIRS); grep -rlE '$(TOKEN_PATTERN)' $(EXTENSION_DIRS); } 2>/dev/null | sort -u); \
 	if [ -n "$$found" ]; then echo "Possible secrets in:"; echo "$$found"; exit 1; else echo "OK: nothing found"; fi
