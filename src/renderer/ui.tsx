@@ -37,3 +37,17 @@ export function chipStyle(color: string): CSSProperties {
     whiteSpace: "nowrap",
   };
 }
+
+/** A notice that needs the user: an accent bar on the left in `color`, a theme variable, on the card background. */
+export function bannerStyle(color: string): CSSProperties {
+  return {
+    ...rowStyle,
+    flexWrap: "nowrap",
+    gap: 12,
+    border: "1px solid var(--borderFaintColor)",
+    borderLeft: `4px solid ${color}`,
+    borderRadius: 6,
+    background: "var(--layoutTabsBackground)",
+    padding: "12px 16px",
+  };
+}
