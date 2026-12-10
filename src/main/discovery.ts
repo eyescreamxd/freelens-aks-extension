@@ -5,6 +5,7 @@ import {
   clampConcurrency,
   type DiscoveryAccount,
   isTenantId,
+  selectAccount,
   selectAuthMode,
   selectServerKind,
   type TenantStatus,
@@ -220,14 +221,16 @@ export class DiscoveryService {
   }
 
   /**
-   * Fetches server and CA once. Only the endpoint of the response is kept; secrets are dropped. A denial is cached as
-   * no access; any other failure is thrown.
+   * Fetches server and CA once, as the account chosen for the cluster: the one that connects to it. Only the endpoint
+   * of the response is kept; secrets are dropped. A denial is cached as no access; any other failure is thrown.
    */
   private async fetchConfig(c: AksCluster): Promise<void> {
     const overrides = this.deps.getOverrides(c.key);
     const kind = selectServerKind(c, overrides) ?? "public";
     const publicFqdn = wantsPublicFqdn(c, kind);
-    const arm = this.deps.armFor(c.accountIds[0]);
+    const accountId = selectAccount(c, overrides);
+    if (accountId === undefined) throw new Error("No signed-in Azure account can reach this cluster");
+    const arm = this.deps.armFor(accountId);
     const store = (base64: string): void => {
       const { endpoint } = parseAksKubeconfig(base64);
       // The same check as on load, so a stored endpoint never disappears at the next start.

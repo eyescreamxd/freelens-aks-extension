@@ -3,7 +3,7 @@ import { ArmError, type ArmManagedCluster, type ArmSubscription, type ArmTenant 
 import { NeedsSignInError } from "./auth";
 import { DiscoveryService } from "./discovery";
 
-import type { ClusterInfo } from "../common/model";
+import type { ClusterInfo, ClusterOverrides } from "../common/model";
 
 const G1 = "11111111-1111-1111-1111-111111111111";
 const G2 = "22222222-2222-2222-2222-222222222222";
@@ -66,7 +66,7 @@ function fakeArm(d: FakeData, cred: { user?: CredFn; admin?: CredFn } = {}) {
 
 type Arm = ReturnType<typeof fakeArm>;
 
-function setup(arms: Record<string, Arm>, opts: { concurrency?: number } = {}) {
+function setup(arms: Record<string, Arm>, opts: { concurrency?: number; overrides?: ClusterOverrides } = {}) {
   const info: Record<string, ClusterInfo> = {};
   const setInfo = vi.fn((k: string, v: ClusterInfo) => {
     info[k] = v;
@@ -78,7 +78,7 @@ function setup(arms: Record<string, Arm>, opts: { concurrency?: number } = {}) {
     concurrency: opts.concurrency ?? 4,
     getInfo: (k) => info[k],
     setInfo,
-    getOverrides: () => undefined,
+    getOverrides: () => opts.overrides,
   });
   return { svc, info, setInfo };
 }
@@ -152,6 +152,18 @@ describe("DiscoveryService", () => {
     expect(r.clusters[0].accountIds).toEqual(["a", "b"]);
     expect(a.listUserCredential).toHaveBeenCalledTimes(1);
     expect(b.listUserCredential).not.toHaveBeenCalled();
+  });
+
+  it("fetches the credential as the account chosen for the cluster, in a refresh and a config refresh", async () => {
+    const data: FakeData = { tenants: [T1], subs: { [G1]: [sub(G1, "s1")] }, clusters: { s1: [mc("s1", "rg", "a")] } };
+    const a = fakeArm(data);
+    const b = fakeArm(data);
+    const { svc } = setup({ a, b }, { overrides: { accountId: "b" } });
+    const r = await svc.refresh();
+    expect(b.listUserCredential).toHaveBeenCalledTimes(1);
+    await svc.refreshClusterConfig(r.clusters[0]);
+    expect(b.listUserCredential).toHaveBeenCalledTimes(2);
+    expect(a.listUserCredential).not.toHaveBeenCalled();
   });
 
   it("keeps the clusters of account b when account a needs sign-in", async () => {
