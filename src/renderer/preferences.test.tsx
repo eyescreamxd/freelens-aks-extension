@@ -2,7 +2,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { observable, runInAction } from "mobx";
 import { act } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { fakeClient } from "../../test/fake-client";
 import { type AksStatus, IPC } from "../common/ipc";
 import { AZURE_CLI_CLIENT_ID, type DiscoveryAccount } from "../common/model";
@@ -29,7 +29,7 @@ const status = (overrides: Partial<AksStatus> = {}): AksStatus => ({
 
 const GOOD = "11111111-2222-3333-4444-555555555555";
 
-const store = () => ({ clientId: "client-1", setClientId: vi.fn() });
+const store = () => ({ clientId: "client-1" });
 
 function renderWith(s: AksStatus) {
   const fake = fakeClient({ [IPC.status]: { ok: true, value: s } });
@@ -126,33 +126,54 @@ describe("PreferencesView", () => {
     expect(fake.listenerCount(IPC.statusChanged)).toBe(0);
   });
 
-  it("saves the client ID, falling back to the default when emptied", async () => {
-    const s = store();
+  it("asks main to save the client ID, falling back to the default when emptied; it never writes the store", async () => {
+    const s = observable({ clientId: "client-1" });
     const fake = fakeClient({ [IPC.status]: { ok: true, value: status() } });
     render(<PreferencesView client={fake.client} store={s} />);
-    const input = await screen.findByLabelText("Client ID");
+    const input = (await screen.findByLabelText("Client ID")) as HTMLInputElement;
     fireEvent.change(input, { target: { value: `  ${GOOD}  ` } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(s.setClientId).toHaveBeenCalledWith(GOOD));
+    await waitFor(() => expect(fake.client.invoke).toHaveBeenCalledWith(IPC.setClientId, GOOD));
+    // Shown as saved until the synced store catches up, and then as the store's value.
+    await waitFor(() => expect(input.value).toBe(GOOD));
+    expect(s.clientId).toBe("client-1");
+    act(() => {
+      runInAction(() => {
+        s.clientId = GOOD;
+      });
+    });
+    expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.change(input, { target: { value: "" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(s.setClientId).toHaveBeenLastCalledWith(AZURE_CLI_CLIENT_ID));
+    await waitFor(() => expect(fake.client.invoke).toHaveBeenLastCalledWith(IPC.setClientId, AZURE_CLI_CLIENT_ID));
   });
 
-  it("rejects a client ID that is not a GUID: error shown, Save disabled, nothing stored", async () => {
-    const s = store();
+  it("keeps the edited client ID and shows the error when main refuses it", async () => {
+    const fake = fakeClient({
+      [IPC.status]: { ok: true, value: status() },
+      [IPC.setClientId]: { ok: false, error: "Invalid client ID" },
+    });
+    render(<PreferencesView client={fake.client} store={store()} />);
+    const input = (await screen.findByLabelText("Client ID")) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: `  ${GOOD}  ` } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByText("Invalid client ID")).toBeTruthy();
+    expect(input.value).toBe(`  ${GOOD}  `);
+  });
+
+  it("rejects a client ID that is not a GUID: error shown, Save disabled, nothing sent", async () => {
     const fake = fakeClient({ [IPC.status]: { ok: true, value: status() } });
-    render(<PreferencesView client={fake.client} store={s} />);
+    render(<PreferencesView client={fake.client} store={store()} />);
     fireEvent.change(await screen.findByLabelText("Client ID"), { target: { value: "not-a-guid" } });
     expect(screen.getByText(/Client ID must be a GUID/)).toBeTruthy();
     const save = screen.getByRole("button", { name: "Save" }) as HTMLButtonElement;
     expect(save.disabled).toBe(true);
     fireEvent.click(save);
-    expect(s.setClientId).not.toHaveBeenCalled();
+    expect(fake.client.invoke).not.toHaveBeenCalledWith(IPC.setClientId, expect.anything());
   });
 
   it("shows a client ID that the synced store delivers after the first render", async () => {
-    const s = observable({ clientId: "", setClientId: vi.fn() });
+    const s = observable({ clientId: "" });
     const fake = fakeClient({ [IPC.status]: { ok: true, value: status() } });
     render(<PreferencesView client={fake.client} store={s} />);
     const input = (await screen.findByLabelText("Client ID")) as HTMLInputElement;

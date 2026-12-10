@@ -1,5 +1,5 @@
 import { type AksStatus, IPC, type IpcResult } from "../common/ipc";
-import { isDnsHostname, isTenantId } from "../common/model";
+import { isDnsHostname, isTenantId, isValidClientId } from "../common/model";
 import { NeedsSignInError } from "./auth";
 import { errorMessage } from "./controller";
 
@@ -40,6 +40,7 @@ export interface HandlerDeps {
     readonly clusters: Record<string, AksCluster>;
     setClusters(clusters: Record<string, AksCluster>): void;
     setOverrides(key: string, overrides: ClusterOverrides | undefined): void;
+    setClientId(clientId: string): void;
   };
   /** Hands a rotated nonce to the helper server and the kubeconfig writer. */
   setNonce: (nonce: string) => void;
@@ -58,10 +59,20 @@ export interface AksHandlers {
   refreshCluster(clusterKey: unknown): Promise<IpcResult>;
   resetAdmin(clusterKey: unknown): Promise<IpcResult<string>>;
   setOverrides(clusterKey: unknown, overrides: unknown): Promise<IpcResult>;
+  setClientId(clientId: unknown): Promise<IpcResult>;
 }
 
 const MODES: readonly AuthMode[] = ["entra", "admin"];
 const SERVERS: readonly ServerKind[] = ["public", "private"];
+
+/**
+ * Stores the client ID that the next activation signs in with. Main is the only writer of the store: the host syncs it
+ * as a whole model and the last writer wins, so a renderer write could roll back newer clusters, infos and overrides.
+ */
+function storeClientId(store: { setClientId(clientId: string): void }, clientId: unknown): void {
+  if (typeof clientId !== "string" || !isValidClientId(clientId)) throw new Error("Invalid client ID");
+  store.setClientId(clientId);
+}
 
 function isNonEmptyString(v: unknown): v is string {
   return typeof v === "string" && v !== "";
@@ -230,11 +241,21 @@ export function createHandlers(deps: HandlerDeps): AksHandlers {
         // Rewrites only files whose content changed, e.g. a new server; no ARM call.
         await controller.applyAll();
       }),
+
+    // Read at activation only: no kubeconfig, catalog or ARM work, so no exclusive section either.
+    setClientId: (clientId) => run(async () => storeClientId(store, clientId)),
   };
 }
 
-/** Handlers for a host without usable secure storage, or a failed activation: status only, everything else refused. */
-export function createUnavailableHandlers(status: () => AksStatus, reason: string = UNAVAILABLE): AksHandlers {
+/**
+ * Handlers for a host without usable secure storage, or a failed activation: status only, everything else refused.
+ * Given the loaded store, the client ID can still be saved; a failed activation may have no store, and refuses it.
+ */
+export function createUnavailableHandlers(
+  status: () => AksStatus,
+  reason: string = UNAVAILABLE,
+  store?: { setClientId(clientId: string): void },
+): AksHandlers {
   const refuse = async (): Promise<IpcResult<never>> => ({ ok: false, error: reason });
   return {
     status: async () => ({ ok: true, value: status() }),
@@ -245,6 +266,17 @@ export function createUnavailableHandlers(status: () => AksStatus, reason: strin
     refreshCluster: refuse,
     resetAdmin: refuse,
     setOverrides: refuse,
+    setClientId:
+      store === undefined
+        ? refuse
+        : async (clientId) => {
+            try {
+              storeClientId(store, clientId);
+              return { ok: true, value: undefined };
+            } catch (error) {
+              return { ok: false, error: errorMessage(error) };
+            }
+          },
   };
 }
 
@@ -263,5 +295,6 @@ export function handlerEntries(
     [IPC.refreshCluster, (_event, clusterKey) => handlers.refreshCluster(clusterKey)],
     [IPC.resetAdmin, (_event, clusterKey) => handlers.resetAdmin(clusterKey)],
     [IPC.setOverrides, (_event, clusterKey, overrides) => handlers.setOverrides(clusterKey, overrides)],
+    [IPC.setClientId, (_event, clientId) => handlers.setClientId(clientId)],
   ];
 }

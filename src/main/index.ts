@@ -288,7 +288,7 @@ export default class AksMain extends Main.LensExtension {
             refreshing: false,
             signingIn: false,
           };
-          await bind(createUnavailableHandlers(() => status));
+          await bind(createUnavailableHandlers(() => status, undefined, store));
           // A stopped activation copies no helper and reports nothing: the next instance owns both.
           if (!alive()) return;
           status.helper = await prepareHelper(helperPath, execCommand);

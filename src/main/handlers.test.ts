@@ -65,6 +65,10 @@ function setup(over: { signOut?: { last: boolean } } = {}) {
   const store = {
     clusters: { k1: cluster("k1"), k2: cluster("k2") } as Record<string, AksCluster>,
     overrides: {} as Record<string, ClusterOverrides>,
+    clientId: "04b07795-8ddb-461a-bbee-02f9e1bf7b46",
+    setClientId: vi.fn((id: string) => {
+      store.clientId = id;
+    }),
     setClusters: vi.fn((c: Record<string, AksCluster>) => {
       store.clusters = c;
     }),
@@ -268,6 +272,23 @@ describe("createHandlers", () => {
     expect(deps.controller.applyAll).not.toHaveBeenCalled();
   });
 
+  it("setClientId stores a GUID without touching clusters, catalog or ARM", async () => {
+    const { handlers, deps, calls, store } = setup();
+    const id = "11111111-2222-3333-4444-555555555555";
+    await expect(handlers.setClientId(id)).resolves.toEqual({ ok: true, value: undefined });
+    expect(store.clientId).toBe(id);
+    expect(calls).toEqual([]);
+    expect(deps.store.setClusters).not.toHaveBeenCalled();
+  });
+
+  it("setClientId refuses anything but a GUID, storing nothing", async () => {
+    const { handlers, store } = setup();
+    for (const bad of ["not-a-guid", "", 42, undefined, { id: "x" }]) {
+      await expect(handlers.setClientId(bad)).resolves.toEqual({ ok: false, error: "Invalid client ID" });
+    }
+    expect(store.setClientId).not.toHaveBeenCalled();
+  });
+
   it("resetAdmin deletes the admin cache and says when it takes effect", async () => {
     const { handlers, deps } = setup();
     await expect(handlers.resetAdmin("k1")).resolves.toEqual({ ok: true, value: RESET_ADMIN_NOTE });
@@ -385,6 +406,18 @@ describe("createUnavailableHandlers", () => {
     await expect(handlers.refreshCluster("k")).resolves.toEqual(refused);
     await expect(handlers.resetAdmin("k")).resolves.toEqual(refused);
     await expect(handlers.setOverrides("k", {})).resolves.toEqual(refused);
+    await expect(handlers.setClientId("11111111-2222-3333-4444-555555555555")).resolves.toEqual(refused);
+  });
+
+  it("stores the client ID when given the loaded store: the setting does not need secure storage", async () => {
+    const status = { ...STATUS, storage: "unavailable" as const };
+    const store = { setClientId: vi.fn() };
+    const handlers = createUnavailableHandlers(() => status, undefined, store);
+    const id = "11111111-2222-3333-4444-555555555555";
+    await expect(handlers.setClientId(id)).resolves.toEqual({ ok: true, value: undefined });
+    expect(store.setClientId).toHaveBeenCalledWith(id);
+    await expect(handlers.setClientId("bad")).resolves.toEqual({ ok: false, error: "Invalid client ID" });
+    expect(store.setClientId).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -401,6 +434,7 @@ describe("handlerEntries", () => {
         "refreshCluster",
         "resetAdmin",
         "setOverrides",
+        "setClientId",
       ].map((name) => [name, vi.fn(async (...args: unknown[]) => ({ name, args }))]),
     ) as unknown as AksHandlers;
     for (const [channel, handler] of handlerEntries(handlers)) bound.set(channel, handler);
@@ -414,6 +448,7 @@ describe("handlerEntries", () => {
       name: "setOverrides",
       args: ["k", { mode: "admin" }],
     });
+    await expect(bound.get(IPC.setClientId)?.({}, "id")).resolves.toEqual({ name: "setClientId", args: ["id"] });
     await expect(bound.get(IPC.signOut)?.({}, "a")).resolves.toEqual({ name: "signOut", args: ["a"] });
     await expect(bound.get(IPC.status)?.({}, "ignored")).resolves.toEqual({ name: "status", args: [] });
   });
@@ -440,6 +475,7 @@ describe("last sign-out against a refresh in flight", () => {
         },
         setLastRefresh: () => undefined,
         setOverrides: () => undefined,
+        setClientId: () => undefined,
       };
       const writer = new KubeconfigWriter(dir);
       let nonce = "n".repeat(64);

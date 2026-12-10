@@ -142,6 +142,9 @@ vi.mock("./credentials", () => ({
 
 const { default: AksMain } = await import("./index");
 
+/** Every request channel the extension binds: all of `IPC` but the `statusChanged` broadcast. */
+const CHANNELS = Object.keys(IPC).length - 1;
+
 let userData: string;
 let folder: string;
 let managedDir: string;
@@ -322,7 +325,7 @@ describe("AksMain reinstalled while it runs", () => {
     await activate(current);
 
     expect(statusHandler()?.owner).toBe(current);
-    expect(ipcHandlers.size).toBe(8);
+    expect(ipcHandlers.size).toBe(CHANNELS);
     // The stale instance answers nothing any more, through a handler someone may still hold.
     await expect(staleStatus?.handler({})).resolves.toEqual({ ok: false, error: "The AKS connector is stopping" });
     await expect(statusHandler()?.handler({})).resolves.toMatchObject({ ok: true });
@@ -339,7 +342,7 @@ describe("AksMain reinstalled while it runs", () => {
     const oldActivation = old.onActivate();
     await vi.waitFor(() => expect(creds.settle).toBeTypeOf("function"));
     settleAvailable(false);
-    await vi.waitFor(() => expect(ipcHandlers.size).toBe(8));
+    await vi.waitFor(() => expect(ipcHandlers.size).toBe(CHANNELS));
 
     // The host loads the new build without waiting for the old one's teardown.
     const teardown = hostDeactivate(old);
@@ -350,7 +353,7 @@ describe("AksMain reinstalled while it runs", () => {
     release();
     await Promise.all([teardown, oldActivation, activation]);
 
-    expect(ipcHandlers.size).toBe(8);
+    expect(ipcHandlers.size).toBe(CHANNELS);
     expect(statusHandler()?.owner).toBe(current);
   });
 
@@ -364,7 +367,7 @@ describe("AksMain reinstalled while it runs", () => {
     const oldActivation = old.onActivate();
     await vi.waitFor(() => expect(creds.settle).toBeTypeOf("function"));
     settleAvailable(false);
-    await vi.waitFor(() => expect(ipcHandlers.size).toBe(8));
+    await vi.waitFor(() => expect(ipcHandlers.size).toBe(CHANNELS));
     const teardown = hostDeactivate(old);
     helper.hold = undefined;
 
@@ -400,7 +403,7 @@ describe("AksMain reinstalled while it runs", () => {
       const activation = ext.onActivate();
       await vi.waitFor(() => expect(creds.settle).toBeTypeOf("function"));
       settleAvailable(false);
-      await vi.waitFor(() => expect(ipcHandlers.size).toBe(8));
+      await vi.waitFor(() => expect(ipcHandlers.size).toBe(CHANNELS));
       await settled(20);
       const deactivation = ext.onDeactivate();
       const before = broadcasts.filter((b) => b.owner === ext).length;
