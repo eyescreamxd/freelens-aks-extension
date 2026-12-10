@@ -107,7 +107,14 @@ async function prepareHelper(
     await installHelper(path.join(bundleDir(), HELPER_FILE), helperPath);
     // Best effort: a leftover file is harmless, so its removal must not fail the helper.
     await removeObsoleteHelpers(path.dirname(helperPath), HELPER_FILE).catch(() => undefined);
-    return (await selfTestCommand(execCommand, helperPath)) ? "ok" : "failed";
+    if (await selfTestCommand(execCommand, helperPath)) return "ok";
+    // A command that could not be found is logged where it is built; a command that ran and failed is logged here.
+    if ("command" in execCommand) {
+      Common.logger.warn(
+        `[AKS-CONNECTOR]: the exec helper failed its self-test with ${execCommand.command} (ELECTRON_RUN_AS_NODE)`,
+      );
+    }
+    return "failed";
   } catch (error) {
     Common.logger.warn(`[AKS-CONNECTOR]: installing the exec helper failed: ${errorMessage(error)}`);
     return "failed";

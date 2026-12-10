@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { Common } from "@freelensapp/extensions";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IPC } from "../common/ipc";
 import { AksStore } from "../common/store";
@@ -313,6 +314,19 @@ describe("AksMain reinstalled while it runs", () => {
     await ext.onDeactivate();
     for (const name of names) ipcHandlers.delete(name);
   }
+
+  it("logs a helper that was installed but failed its self-test", async () => {
+    await writeFile(path.join(where.bundle, "helper.mjs"), "process.exit(3);\n");
+    const warn = vi.mocked(Common.logger.warn);
+    warn.mockClear();
+    const ext = newExtension();
+    await activate(ext);
+    await vi.waitFor(async () =>
+      expect(await statusHandler()?.handler({})).toMatchObject({ ok: true, value: { helper: "failed" } }),
+    );
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("the exec helper failed its self-test"));
+    await hostDeactivate(ext);
+  });
 
   it("takes over the channels of a previous instance the host never deactivated", async () => {
     const stale = newExtension();

@@ -4,6 +4,7 @@ import { useState } from "react";
 import { type AksStatus, IPC, type IpcResult } from "../common/ipc";
 import { AZURE_CLI_CLIENT_ID, type DiscoveryAccount, isValidClientId, type TenantStatus } from "../common/model";
 import { useCall, useStatus } from "./hooks";
+import { ENDPOINT_FAILED, HELPER_FAILED } from "./notify";
 import { errorStyle, mutedStyle, rowStyle, warningStyle } from "./ui";
 
 import type { AksClient } from "./client";
@@ -138,12 +139,8 @@ function StatusWarnings({ status }: { status: AksStatus }) {
           --password-store=gnome-libsecret (or kwallet5/kwallet6) and make sure a keyring is running.
         </p>
       )}
-      {status.helper === "failed" && (
-        <p style={warningStyle}>Credential helper could not start (ELECTRON_RUN_AS_NODE). Clusters cannot connect.</p>
-      )}
-      {status.endpoint === "failed" && (
-        <p style={warningStyle}>Local credential endpoint failed to start. Clusters cannot connect.</p>
-      )}
+      {status.helper === "failed" && <p style={warningStyle}>{HELPER_FAILED}</p>}
+      {status.endpoint === "failed" && <p style={warningStyle}>{ENDPOINT_FAILED}</p>}
       {status.notice !== undefined && <p style={mutedStyle}>{status.notice}</p>}
       {status.error !== undefined && <p style={errorStyle}>{status.error}</p>}
     </>

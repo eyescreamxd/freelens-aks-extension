@@ -7,7 +7,7 @@ import { type AksClient, createClient } from "./client";
 import { registerContextMenu } from "./context-menu";
 import { ErrorBoundary } from "./error-boundary";
 import { isRootFrame } from "./frame";
-import { createSignInNotifier } from "./notify";
+import { createProblemNotifier, createSignInNotifier } from "./notify";
 import { PreferencesView } from "./preferences";
 
 class AksIpc extends Renderer.Ipc {}
@@ -57,8 +57,24 @@ export default class AksRenderer extends Renderer.LensExtension {
     // frame only, or each open cluster would repeat them.
     if (!isRootFrame()) return;
 
-    const notifier = createSignInNotifier((message) => Renderer.Component.Notifications.info(message));
-    this.disposers.push(client.listen(IPC.statusChanged, (status) => notifier(status as AksStatus)));
+    const signIn = createSignInNotifier((message) => Renderer.Component.Notifications.info(message));
+    const problems = createProblemNotifier((message) => Renderer.Component.Notifications.error(message));
+    let broadcast = false;
+    const onStatus = (status: AksStatus): void => {
+      signIn(status);
+      problems(status);
+    };
+    this.disposers.push(
+      client.listen(IPC.statusChanged, (status) => {
+        broadcast = true;
+        onStatus(status as AksStatus);
+      }),
+    );
+    // Main may have broadcast a failed helper before this listener was added: the current status covers it. A
+    // broadcast that landed first is newer than this answer.
+    void client.invoke<AksStatus | undefined>(IPC.status).then((result) => {
+      if (result.ok && result.value !== undefined && !broadcast) onStatus(result.value);
+    });
 
     this.disposers.push(
       registerContextMenu({
