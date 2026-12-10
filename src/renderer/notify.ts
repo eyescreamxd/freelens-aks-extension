@@ -19,3 +19,23 @@ export function createSignInNotifier(notify: (message: string) => void): (status
     if (fresh) notify("Sign in to Azure again");
   };
 }
+
+export const HELPER_FAILED = "Credential helper could not start (ELECTRON_RUN_AS_NODE). Clusters cannot connect.";
+export const ENDPOINT_FAILED = "Local credential endpoint failed to start. Clusters cannot connect.";
+
+/**
+ * Returns a status handler that calls `notify` once each time the exec helper or the credential endpoint newly fails,
+ * so a failure is seen without opening Preferences; one that stays does not repeat, one that clears and returns does.
+ */
+export function createProblemNotifier(notify: (message: string) => void): (status: AksStatus) => void {
+  let helperFailed = false;
+  let endpointFailed = false;
+  return (status) => {
+    const helperNow = status.helper === "failed";
+    const endpointNow = status.endpoint === "failed";
+    if (helperNow && !helperFailed) notify(HELPER_FAILED);
+    if (endpointNow && !endpointFailed) notify(ENDPOINT_FAILED);
+    helperFailed = helperNow;
+    endpointFailed = endpointNow;
+  };
+}
