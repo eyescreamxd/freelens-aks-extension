@@ -210,12 +210,15 @@ describe("AksCatalog", () => {
     expect(cluster0["certificate-authority-data"]).toBe(CA);
   });
 
-  it("skips a cluster with neither fqdn nor endpoint", async () => {
+  it("keeps a cluster with neither fqdn nor endpoint, unavailable and pointed at no server", async () => {
     const a = cluster("a", { fqdn: undefined });
     const { catalog, writer } = setup();
     await catalog.apply([a]);
-    expect(catalog.entities).toHaveLength(0);
-    await expect(stat(writer.pathFor(T1, a.key))).rejects.toThrow();
+    expect(catalog.entities.map((e) => e.getId())).toEqual([a.key]);
+    expect(catalog.entities[0].metadata.labels["aks-auth"]).toBe("unavailable");
+    const cfg = await readCfg(writer.pathFor(T1, a.key));
+    expect(cfg.clusters[0].cluster.server).toBe("https://cluster-unavailable.invalid:443");
+    expect(cfg.clusters[0].cluster["certificate-authority-data"]).toBeUndefined();
   });
 
   it("serializes overlapping applies so the later call wins", async () => {

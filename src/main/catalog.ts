@@ -59,16 +59,11 @@ export class AksCatalog {
 
   /** Removes first, so a cluster that vanished goes even when the endpoint (exec) is unavailable for the writes. */
   private async applyNow(clusters: AksCluster[]): Promise<void> {
-    const targets: Array<{ c: AksCluster; ep: ClusterEndpoint }> = [];
-    for (const c of clusters) {
-      const ep = this.endpointFor(c);
-      if (ep !== undefined) targets.push({ c, ep }); // else nothing to connect to
-    }
-    await this.removeAllBut(new Set(targets.map((t) => t.c.key)));
-    if (targets.length === 0) return;
+    await this.removeAllBut(new Set(clusters.map((c) => c.key)));
+    if (clusters.length === 0) return;
     const exec = await this.deps.exec();
-    for (const { c, ep } of targets) {
-      await this.deps.writer.write(c.tenantId, c.key, buildExecKubeconfig(c.key, ep, exec));
+    for (const c of clusters) {
+      await this.deps.writer.write(c.tenantId, c.key, buildExecKubeconfig(c.key, this.endpointFor(c), exec));
       this.upsertEntity(c);
       this.known.set(c.key, c);
     }
@@ -84,15 +79,16 @@ export class AksCatalog {
 
   /**
    * Server for the selected kind: the cached endpoint, else derived from the ARM fqdn with the stored CA. Never a
-   * server without a CA: one with none goes to UNAVAILABLE_SERVER.
+   * server without a CA: one with none goes to UNAVAILABLE_SERVER, as does a cluster with no server at all, which
+   * stays in the catalog so the user sees it and its connect says why.
    */
-  private endpointFor(c: AksCluster): ClusterEndpoint | undefined {
+  private endpointFor(c: AksCluster): ClusterEndpoint {
     const info = this.deps.getInfo(c.key);
     const kind = selectServerKind(c, this.deps.getOverrides(c.key));
     const stored = info ? Object.values(info.endpoints) : [];
     const withCa = (ep: ClusterEndpoint): ClusterEndpoint =>
       ep.certificateAuthorityData === "" ? { server: UNAVAILABLE_SERVER, certificateAuthorityData: "" } : ep;
-    if (kind === undefined) return stored[0] === undefined ? undefined : withCa(stored[0]);
+    if (kind === undefined) return withCa(stored[0] ?? { server: UNAVAILABLE_SERVER, certificateAuthorityData: "" });
     const own = info?.endpoints[kind];
     if (own) return withCa(own);
     const host = kind === "public" ? c.fqdn : c.privateFqdn;
