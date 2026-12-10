@@ -6,7 +6,20 @@ import { describe, expect, it } from "vitest";
 import { fakeClient } from "../../test/fake-client";
 import { type AksStatus, IPC } from "../common/ipc";
 import { AZURE_CLI_CLIENT_ID, type DiscoveryAccount } from "../common/model";
-import { PreferencesView } from "./preferences";
+import { AccountsPreference, ClientIdPreference, ConcurrencyPreference, type SettingsStore } from "./preferences";
+
+import type { AksClient } from "./client";
+
+/** The three sections of the Azure AKS tab, as the host lays them out one below the other. */
+function PreferencesView({ client, store }: { client: AksClient; store: SettingsStore }) {
+  return (
+    <>
+      <AccountsPreference client={client} />
+      <ClientIdPreference client={client} store={store} />
+      <ConcurrencyPreference client={client} store={store} />
+    </>
+  );
+}
 
 const account = (id: string, overrides: Partial<DiscoveryAccount> = {}): DiscoveryAccount => ({
   accountId: id,
@@ -29,11 +42,13 @@ const status = (overrides: Partial<AksStatus> = {}): AksStatus => ({
 
 const GOOD = "11111111-2222-3333-4444-555555555555";
 
-/** The Save button in the same row as `input`: each setting has its own. */
+/** The Save button nearest to `input`: each setting has its own. */
 function saveNextTo(input: HTMLElement): HTMLButtonElement {
-  const row = input.parentElement;
-  if (row === null) throw new Error("The input has no row");
-  return within(row).getByRole("button", { name: "Save" }) as HTMLButtonElement;
+  for (let el = input.parentElement; el !== null; el = el.parentElement) {
+    const save = within(el).queryByRole("button", { name: "Save" });
+    if (save !== null) return save as HTMLButtonElement;
+  }
+  throw new Error("No Save button near the input");
 }
 
 const store = () => ({ clientId: "client-1", concurrency: 4 });
@@ -109,7 +124,7 @@ describe("PreferencesView", () => {
 
   it("shows where secrets are stored", async () => {
     renderWith(status({ storageSource: "safeStorage" }));
-    expect(await screen.findByText("Secured by: OS keychain via Electron safeStorage")).toBeTruthy();
+    expect(await screen.findByText("Secrets are kept in the OS keychain (Electron safeStorage)")).toBeTruthy();
   });
 
   it("shows the error of a failed request", async () => {
