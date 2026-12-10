@@ -12,7 +12,17 @@ import {
 } from "../common/model";
 import { useCall, useStatus } from "./hooks";
 import { ENDPOINT_FAILED, HELPER_FAILED } from "./notify";
-import { cardStyle, chipStyle, errorStyle, mutedStyle, rowStyle, stackStyle, titleStyle, warningStyle } from "./ui";
+import {
+  bannerStyle,
+  cardStyle,
+  chipStyle,
+  errorStyle,
+  mutedStyle,
+  rowStyle,
+  stackStyle,
+  titleStyle,
+  warningStyle,
+} from "./ui";
 
 import type { AksClient } from "./client";
 
@@ -250,6 +260,24 @@ function StatusWarnings({ status }: { status: AksStatus }) {
   );
 }
 
+/** A sign-in waiting for the browser: what to do, and how to stop it, since it blocks Add account until it ends. */
+function SignInBanner({ onCancel }: { onCancel: () => void }) {
+  return (
+    <div role="status" style={bannerStyle("var(--colorInfo)")}>
+      <Spinner singleColor />
+      <div style={{ minWidth: 0 }}>
+        <div style={titleStyle}>Waiting for the sign-in in your browser</div>
+        <div style={mutedStyle}>
+          Finish it in the browser tab that opened. Opened in the wrong browser? Copy its address to the right browser,
+          or cancel and try again.
+        </div>
+      </div>
+      {spacer}
+      <Button label="Cancel sign-in" onClick={onCancel} />
+    </div>
+  );
+}
+
 /** The time of the last refresh in the user's locale; the stored value as it is when it is not a date. */
 function formatTime(iso: string): string {
   const time = new Date(iso);
@@ -270,13 +298,7 @@ export const AccountsPreference = observer(function AccountsPreference({ client 
     <div style={stackStyle}>
       <StatusWarnings status={status} />
       {callError !== undefined && <p style={errorStyle}>{callError}</p>}
-      {status.signingIn && (
-        <span style={rowStyle}>
-          <Spinner singleColor />
-          Signing in… complete the sign-in in your browser
-          <Button label="Cancel" outlined onClick={() => void call(IPC.cancelSignIn)} />
-        </span>
-      )}
+      {status.signingIn && <SignInBanner onCancel={() => void call(IPC.cancelSignIn)} />}
 
       {status.accounts.length === 0 ? (
         <p style={mutedStyle}>No accounts yet.</p>
