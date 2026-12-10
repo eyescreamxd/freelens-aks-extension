@@ -88,8 +88,11 @@ make pack          # installable tarball
 make secrets-scan  # acceptance: no secret material in the Freelens data folder
 ```
 
-`make secrets-scan` scans the Freelens data folder of the current OS. Set `SCAN_DIRS` to scan
-other folders.
+`make secrets-scan` scans the Freelens data folder of the current OS (macOS, Linux, or Windows
+under Git Bash) for keys, certificates and refresh tokens, and the extension's own files for any
+token as well. It skips installed extension bundles, Chromium's caches and kubectl's discovery
+caches, whose content names these patterns. Set `SCAN_DIRS` to scan other folders, and pass
+`SCAN_KUBE=1` to add `~/.kube` when it holds no kubeconfig of your own with secrets.
 
 ## License
 
