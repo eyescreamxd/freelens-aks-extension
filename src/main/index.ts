@@ -242,6 +242,7 @@ export default class AksMain extends Main.LensExtension {
             });
             const line = reinstallMessage(outcome);
             if (line) Common.logger[line.level](line.message);
+            return outcome;
           },
           log,
         });

@@ -15,6 +15,7 @@ import {
   reinstallMessage,
   type UninstallWatchDeps,
   type WipeDeps,
+  type WipeOutcome,
   wasReinstalled,
   watchForUninstall,
   wipeExtensionData,
@@ -337,7 +338,7 @@ describe("checkReinstall", () => {
     markerFile,
     managedDir,
     identity: vi.fn(async () => current),
-    wipe: vi.fn(async () => undefined),
+    wipe: vi.fn(async (): Promise<WipeOutcome> => "done"),
     log: vi.fn(),
     ...overrides,
   });
@@ -346,6 +347,26 @@ describe("checkReinstall", () => {
     const d = deps(identity("1"));
     await expect(checkReinstall(d)).resolves.toBe("recorded");
     expect(d.wipe).not.toHaveBeenCalled();
+    expect(await marker()).toEqual(identity("1"));
+  });
+
+  it.each(["superseded", "failed"] as const)(
+    "keeps the old marker after a %s wipe, so the next activation wipes again",
+    async (wipeOutcome) => {
+      await writeFile(markerFile, JSON.stringify(identity("1")));
+      const d = deps(identity("2"), { wipe: vi.fn(async (): Promise<WipeOutcome> => wipeOutcome) });
+      await expect(checkReinstall(d)).resolves.toBe("wipe-incomplete");
+      expect(await marker()).toEqual(identity("1"));
+    },
+  );
+
+  it("puts the old marker back when an incomplete wipe already removed it", async () => {
+    await writeFile(markerFile, JSON.stringify(identity("1")));
+    const wipe = vi.fn(async (): Promise<WipeOutcome> => {
+      await rm(markerFile, { force: true });
+      return "failed";
+    });
+    await expect(checkReinstall(deps(identity("2"), { wipe }))).resolves.toBe("wipe-incomplete");
     expect(await marker()).toEqual(identity("1"));
   });
 
@@ -392,11 +413,11 @@ describe("checkReinstall", () => {
     expect(d.wipe).not.toHaveBeenCalled();
   });
 
-  it("never rejects when the wipe does, and still records the identity", async () => {
+  it("never rejects when the wipe does, and keeps the old identity so the next start wipes again", async () => {
     await writeFile(markerFile, JSON.stringify(identity("1")));
     const d = deps(identity("2"), { wipe: vi.fn(async () => Promise.reject(new Error("boom"))) });
-    await expect(checkReinstall(d)).resolves.toBe("wiped");
-    expect(await marker()).toEqual(identity("2"));
+    await expect(checkReinstall(d)).resolves.toBe("wipe-incomplete");
+    expect(await marker()).toEqual(identity("1"));
   });
 
   it("removes the marker of a folder install", async () => {
