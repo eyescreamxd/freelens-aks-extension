@@ -184,6 +184,11 @@ token as well. It skips installed extension bundles, Chromium's caches and kubec
 caches, whose content names these patterns. Set `SCAN_DIRS` to scan other folders, and pass
 `SCAN_KUBE=1` to add `~/.kube` when it holds no kubeconfig of your own with secrets.
 
+## Contributing and security
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for how to set up the code and send a change. Report a
+vulnerability privately, as [SECURITY.md](SECURITY.md) describes.
+
 ## License
 
 MIT
