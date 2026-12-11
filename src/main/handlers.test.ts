@@ -216,6 +216,12 @@ describe("createHandlers", () => {
     expect(deps.secrets.rotateNonce).not.toHaveBeenCalled();
   });
 
+  it("signOut reports a failure when a sealed store refuses the deletion, so it is not taken for done", async () => {
+    const { handlers, deps } = setup({ signOut: { last: true } });
+    deps.auth.signOut.mockRejectedValueOnce(new Error("The AKS connector is stopping"));
+    await expect(handlers.signOut("a")).resolves.toEqual({ ok: false, error: "The AKS connector is stopping" });
+  });
+
   it("signOut of one of several accounts revokes its clusters even when the refresh fails", async () => {
     const { handlers, deps, store } = setup();
     store.clusters = { k1: cluster("k1", ["a", "b"]), k2: cluster("k2", ["a"]) };

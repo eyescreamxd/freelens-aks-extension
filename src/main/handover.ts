@@ -175,8 +175,11 @@ export function gateWrites<T extends object>(
   target: T,
   isOpen: () => boolean,
   writers: ReadonlyArray<keyof T>,
-  /** What a closed writer returns: a resolved promise for an async one, which callers await or chain. */
-  closed: () => unknown = () => undefined,
+  /**
+   * What a closed writer returns, given its name: a resolved promise for an async one, which callers await or chain,
+   * or a rejected one where a caller must not take the dropped write for done.
+   */
+  closed: (writer: keyof T) => unknown = () => undefined,
 ): T {
   return new Proxy(target, {
     get(obj, prop) {
@@ -184,7 +187,7 @@ export function gateWrites<T extends object>(
       const value = Reflect.get(obj, prop, obj);
       if (typeof value !== "function") return value;
       if (writers.includes(prop as keyof T)) {
-        return (...args: unknown[]) => (isOpen() ? value.apply(obj, args) : closed());
+        return (...args: unknown[]) => (isOpen() ? value.apply(obj, args) : closed(prop as keyof T));
       }
       return value.bind(obj);
     },

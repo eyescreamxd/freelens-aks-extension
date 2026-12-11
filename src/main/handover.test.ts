@@ -154,6 +154,20 @@ describe("gateWrites", () => {
     await expect(gated.write("y")).resolves.toBe("y");
   });
 
+  it("tells the closed answer which writer was called", async () => {
+    const target = { write: vi.fn(async () => "w"), remove: vi.fn(async () => "r") };
+    const gated = gateWrites(
+      target,
+      () => false,
+      ["write", "remove"],
+      (writer) => (writer === "remove" ? Promise.reject(new Error("stopping")) : Promise.resolve(undefined)),
+    );
+    await expect(gated.write()).resolves.toBeUndefined();
+    await expect(gated.remove()).rejects.toThrow("stopping");
+    expect(target.write).not.toHaveBeenCalled();
+    expect(target.remove).not.toHaveBeenCalled();
+  });
+
   it("reads through, and drops the writes once closed", () => {
     const store = new Store();
     let open = true;
