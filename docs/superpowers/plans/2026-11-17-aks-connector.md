@@ -109,7 +109,7 @@ src/renderer/context-menu.ts     пункты меню для source azure-aks
 **Interfaces:**
 - Produces: `pnpm build` собирает `dist/main.js`, `dist/renderer.js` и `dist/helper.mjs`. Тестовая заглушка хоста `test/freelens-extensions.ts` остаётся.
 
-- [ ] **Step 1:** Пройти навык `plugins/freelens/skills/create-extension` из репозитория Freelens (`C:\Users\Alex\Desktop\freelens\plugins\freelens\skills\create-extension\SKILL.md`). Каждый файл шаблона отнести к группе keep, adapt, remove или rewrite.
+- [ ] **Step 1:** Пройти навык `plugins/freelens/skills/create-extension` из репозитория Freelens (`plugins/freelens/skills/create-extension/SKILL.md`). Каждый файл шаблона отнести к группе keep, adapt, remove или rewrite.
 - [ ] **Step 2:** Добавить режим `helper` в `vite.config.mjs`. Проверка: `pnpm install && pnpm build`. Ожидается, что в `dist/` есть `main.js`, `renderer.js` и `helper.mjs`.
 - [ ] **Step 3:** Запустить `pnpm type:check && pnpm test && pnpm biome:check && pnpm knip:check`. Всё должно быть зелёным. Удалённые примеры не должны оставлять мёртвых импортов.
 - [ ] **Step 3a:** В `.github/workflows/unit-tests.yaml` добавить матрицу `os: [macos-latest, windows-latest]` для `pnpm test`. Workflows шаблона, завязанные на Freelens-организацию (`claude*.yaml`, `release.yaml`, `npm-version.yaml`, `tag.yaml`), отнести к группе remove или adapt по навыку. Workflow `integration-tests.yaml` удалить вместе с примерами. Проверка: `pnpm dlx @action-validator/cli` или `actionlint`, если они доступны; иначе только `yamllint`.
