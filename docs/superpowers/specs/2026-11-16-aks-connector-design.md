@@ -1,6 +1,6 @@
 # Freelens AKS Connector — дизайн
 
-Дата: 2026-11-16. Репозиторий: `eyescreamxd/freelens-aks-extension` (приватный).
+Дата: 2026-11-16. Репозиторий: `eyescreamxd/freelens-aks-extension`.
 
 ## 1. Зачем
 

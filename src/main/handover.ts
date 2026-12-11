@@ -17,6 +17,11 @@ export interface Occupant {
   seal(): void;
   /** Undefined until the host calls `onDeactivate`; then settles once `onDeactivate` has returned. */
   readonly deactivation: Promise<void> | undefined;
+  /**
+   * The uninstall wipe this instance runs, if any. It deletes the secrets one by one and removes the credentials file;
+   * the next instance waits for it, or the wipe's writes would interleave with its own on the same store and file.
+   */
+  wiping?(): Promise<void> | undefined;
 }
 
 export interface Takeover {
@@ -59,6 +64,9 @@ export async function takeOver(next: Occupant, stopMs: number): Promise<Takeover
   slots[SLOT_KEY] = next;
   if (previous === undefined || previous === next) return { mayRelease: () => false };
   const deactivation = previous.deactivation;
+  // A wipe already running goes on to its end: the new activation has moved the epoch, so none starts after this.
+  const wiping = previous.wiping?.();
+  if (wiping !== undefined) await settleWithin(wiping, stopMs);
   if (deactivation === undefined) {
     await settleWithin(previous.stop(), stopMs);
     // Also when its stop ran out of time: nothing it still runs may write after this one starts reading.
@@ -175,8 +183,11 @@ export function gateWrites<T extends object>(
   target: T,
   isOpen: () => boolean,
   writers: ReadonlyArray<keyof T>,
-  /** What a closed writer returns: a resolved promise for an async one, which callers await or chain. */
-  closed: () => unknown = () => undefined,
+  /**
+   * What a closed writer returns, given its name: a resolved promise for an async one, which callers await or chain,
+   * or a rejected one where a caller must not take the dropped write for done.
+   */
+  closed: (writer: keyof T) => unknown = () => undefined,
 ): T {
   return new Proxy(target, {
     get(obj, prop) {
@@ -184,7 +195,7 @@ export function gateWrites<T extends object>(
       const value = Reflect.get(obj, prop, obj);
       if (typeof value !== "function") return value;
       if (writers.includes(prop as keyof T)) {
-        return (...args: unknown[]) => (isOpen() ? value.apply(obj, args) : closed());
+        return (...args: unknown[]) => (isOpen() ? value.apply(obj, args) : closed(prop as keyof T));
       }
       return value.bind(obj);
     },

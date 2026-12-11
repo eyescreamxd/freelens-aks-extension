@@ -68,6 +68,12 @@ const STOPPING = "The AKS connector is stopping";
 
 /** The secret store's writers, sealed like the store's. */
 const SECRET_WRITERS = ["writeMsalCache", "setAdmin", "deleteAdmin", "rotateNonce", "clearAll"] as const;
+/**
+ * The writers whose dropped write a caller must not take for done: a sign-out that the seal cut short would report
+ * success while the account's refresh token and admin secrets stay. They reject, so the sign-out fails visibly and the
+ * user repeats it in the next instance. `setAdmin` and `rotateNonce` still answer undefined, as their callers expect.
+ */
+const REFUSED_WHEN_SEALED: ReadonlySet<string> = new Set(["writeMsalCache", "deleteAdmin", "clearAll"]);
 
 /** The store setters: a late step of an instance that was taken over must not reach them. */
 const STORE_WRITERS = [
@@ -145,6 +151,7 @@ export default class AksMain extends Main.LensExtension {
     stop: () => this.stopServing(),
     seal: () => this.seal?.(),
     deactivation: undefined,
+    wiping: () => this.wiping,
   };
 
   async onActivate(): Promise<void> {
@@ -236,6 +243,7 @@ export default class AksMain extends Main.LensExtension {
             });
             const line = reinstallMessage(outcome);
             if (line) Common.logger[line.level](line.message);
+            return outcome;
           },
           log,
         });
@@ -264,7 +272,9 @@ export default class AksMain extends Main.LensExtension {
         const secrets = new SecretStore(resolvedCredentials.credentials);
         // The uninstall wipe uses the store itself, which must still clear after the seal.
         this.secrets = secrets;
-        const liveSecrets = gateWrites(secrets, writable, SECRET_WRITERS, () => Promise.resolve(undefined));
+        const liveSecrets = gateWrites(secrets, writable, SECRET_WRITERS, (writer) =>
+          REFUSED_WHEN_SEALED.has(String(writer)) ? Promise.reject(new Error(STOPPING)) : Promise.resolve(undefined),
+        );
         const helperPath = path.join(folder, "bin", HELPER_FILE);
         // The command every kubeconfig's exec runs, and the one the helper self-test runs.
         const execCommand = execCommandFor({

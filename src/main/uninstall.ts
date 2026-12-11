@@ -196,11 +196,12 @@ export interface ReinstallCheckDeps {
   /** From `managedInstallDirectory`; undefined for an install from a folder. */
   managedDir: string | undefined;
   identity: (dir: string) => Promise<InstallIdentity | undefined>;
-  wipe: () => Promise<unknown>;
+  /** Wipes the data the unseen uninstall left; anything but "done" keeps the old marker, so the next start retries. */
+  wipe: () => Promise<WipeOutcome>;
   log: (message: string) => void;
 }
 
-export type ReinstallOutcome = "wiped" | "recorded" | "cleared" | "unknown";
+export type ReinstallOutcome = "wiped" | "wipe-incomplete" | "recorded" | "cleared" | "unknown";
 
 const DIGITS = /^\d+$/;
 
@@ -232,8 +233,10 @@ async function writeMarker(file: string, identity: InstallIdentity): Promise<voi
  * Run at activation, before the store and the accounts load. The host creates `<extensionsRoot>/<name>` again only
  * after an uninstall deleted it, so an identity other than the one the last activation recorded means an uninstall
  * happened that no running instance saw (the extension was disabled, or Freelens quit first): the data left then is
- * wiped. The current identity is recorded either way. An install from a folder removes the marker, so that its data
- * does not count as left behind when a managed install follows. Never rejects.
+ * wiped. The current identity is recorded after a wipe that ran to the end, or when none was needed. A wipe that a
+ * deactivation stopped, or whose step failed, leaves the old identity recorded (put back if the wipe removed it), so
+ * the next activation wipes again instead of loading what is left. An install from a folder removes the marker, so
+ * that its data does not count as left behind when a managed install follows. Never rejects.
  */
 export async function checkReinstall(deps: ReinstallCheckDeps): Promise<ReinstallOutcome> {
   if (deps.managedDir === undefined) {
@@ -245,7 +248,13 @@ export async function checkReinstall(deps: ReinstallCheckDeps): Promise<Reinstal
   const recorded = await readMarker(deps.markerFile);
   let outcome: ReinstallOutcome = "recorded";
   if (recorded !== undefined && wasReinstalled(recorded, current)) {
-    await deps.wipe().catch(() => undefined);
+    const wiped = await deps.wipe().catch((): WipeOutcome => "failed");
+    if (wiped !== "done") {
+      await writeMarker(deps.markerFile, recorded).catch(() =>
+        deps.log("[AKS-CONNECTOR]: could not keep the install marker for the next cleanup"),
+      );
+      return "wipe-incomplete";
+    }
     outcome = "wiped";
   }
   try {

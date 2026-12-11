@@ -84,6 +84,8 @@ function setup(
     now?: Date;
     /** Awaited inside every cache read, to interleave a reset with it. */
     beforeGet?: () => Promise<void>;
+    /** Awaited inside every cache write, after the secret is stored, to interleave a reset with it. */
+    afterSet?: () => Promise<void>;
     needsSignIn?: boolean;
   } = {},
 ) {
@@ -104,7 +106,10 @@ function setup(
         await opts.beforeGet?.();
         return store.get(k);
       },
-      setAdmin: async (k, s) => void store.set(k, s),
+      setAdmin: async (k, s) => {
+        store.set(k, s);
+        await opts.afterSet?.();
+      },
       deleteAdmin: async (k) => void store.delete(k),
     },
     getCluster: (k) => (k === c.key ? c : undefined),
@@ -118,6 +123,25 @@ function setup(
 }
 
 describe("CredentialBroker entra", () => {
+  it("hands out no token that a sign-out overtook while it was fetched", async () => {
+    const s = setup();
+    let release!: () => void;
+    s.getToken.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve({ token: "late-tok", expiresOn: new Date("2030-01-01T00:00:00Z") });
+        }),
+    );
+    const before = s.broker.resolve("k1");
+    await vi.waitFor(() => expect(s.getToken).toHaveBeenCalledTimes(1));
+    await s.broker.withAdminWritesBlocked(async () => {
+      release();
+      await expect(before).rejects.toThrow("signed out or reset during the request");
+    });
+    // A request after the sign-out is served again.
+    await expect(s.broker.resolve("k1")).resolves.toMatchObject({ token: "entra-tok" });
+  });
+
   it("returns the AKS token with expiry", async () => {
     const s = setup();
     expect(await s.broker.resolve("k1")).toEqual({
@@ -433,6 +457,24 @@ describe("CredentialBroker admin", () => {
     });
     await expect(before).rejects.toThrow("Admin credentials were reset");
     release();
+    expect(s.store.size).toBe(0);
+  });
+
+  it("hands out no admin secret when a sign-out begins while its cache write is pending", async () => {
+    let signOut: Promise<void> | undefined;
+    let s!: ReturnType<typeof setup>;
+    s = setup({
+      ...admin,
+      afterSet: async () => {
+        // The sign-out starts while the write is queued; it deletes the stored copy itself.
+        signOut = s.broker.withAdminWritesBlocked(async () => {
+          s.store.clear();
+        });
+        await signOut;
+      },
+    });
+    await expect(s.broker.resolve("k1")).rejects.toThrow("Admin credentials were reset");
+    await signOut;
     expect(s.store.size).toBe(0);
   });
 

@@ -79,6 +79,33 @@ describe("takeOver", () => {
   });
 });
 
+describe("takeOver and an uninstall wipe", () => {
+  it("waits for the uninstall wipe that a deactivated instance is running before it lets the next one read", async () => {
+    let wiped: () => void = () => undefined;
+    const wiping = new Promise<void>((resolve) => {
+      wiped = resolve;
+    });
+    const old = { ...occupant(Promise.resolve()), wiping: () => wiping };
+    await takeOver(old, 100);
+    let settled = false;
+    const taking = takeOver(occupant(), 1000).then(() => {
+      settled = true;
+    });
+    await tick();
+    await tick();
+    expect(settled).toBe(false);
+    wiped();
+    await taking;
+    expect(settled).toBe(true);
+  });
+
+  it("bounds the wait for a wipe that never ends", async () => {
+    const old = { ...occupant(Promise.resolve()), wiping: () => new Promise<void>(() => undefined) };
+    await takeOver(old, 100);
+    await expect(takeOver(occupant(), 10)).resolves.toBeDefined();
+  });
+});
+
 describe("takeOver sealing", () => {
   it("seals a lost instance after stopping it", async () => {
     const lost = occupant();
@@ -152,6 +179,20 @@ describe("gateWrites", () => {
     expect(target.write).not.toHaveBeenCalled();
     open = true;
     await expect(gated.write("y")).resolves.toBe("y");
+  });
+
+  it("tells the closed answer which writer was called", async () => {
+    const target = { write: vi.fn(async () => "w"), remove: vi.fn(async () => "r") };
+    const gated = gateWrites(
+      target,
+      () => false,
+      ["write", "remove"],
+      (writer) => (writer === "remove" ? Promise.reject(new Error("stopping")) : Promise.resolve(undefined)),
+    );
+    await expect(gated.write()).resolves.toBeUndefined();
+    await expect(gated.remove()).rejects.toThrow("stopping");
+    expect(target.write).not.toHaveBeenCalled();
+    expect(target.remove).not.toHaveBeenCalled();
   });
 
   it("reads through, and drops the writes once closed", () => {

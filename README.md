@@ -58,7 +58,8 @@ sign out of every account to remove it.
    sign-in, with MFA if the tenant asks for it. An account can sign in to further tenants from the
    tenant list under it, where a tenant that needs a new sign-in is marked. A sign-in opened in the
    wrong browser can be finished by opening its link in the right one, or stopped with Cancel;
-   without either, it gives up after 5 minutes.
+   without either, it gives up after 5 minutes. Once it was cancelled or gave up, finishing it in
+   the browser adds no new account: press Add account again.
 2. The extension lists every AKS cluster the account sees, in every tenant and subscription, in
    Catalog → Clusters. Refresh lists them again; the list is also refreshed when Freelens starts.
 3. Connect a cluster from the catalog. The credentials are fetched at that moment, not when the
@@ -182,6 +183,11 @@ under Git Bash) for keys, certificates and refresh tokens, and the extension's o
 token as well. It skips installed extension bundles, Chromium's caches and kubectl's discovery
 caches, whose content names these patterns. Set `SCAN_DIRS` to scan other folders, and pass
 `SCAN_KUBE=1` to add `~/.kube` when it holds no kubeconfig of your own with secrets.
+
+## Contributing and security
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for how to set up the code and send a change. Report a
+vulnerability privately, as [SECURITY.md](SECURITY.md) describes.
 
 ## License
 
