@@ -17,6 +17,11 @@ export interface Occupant {
   seal(): void;
   /** Undefined until the host calls `onDeactivate`; then settles once `onDeactivate` has returned. */
   readonly deactivation: Promise<void> | undefined;
+  /**
+   * The uninstall wipe this instance runs, if any. It deletes the secrets one by one and removes the credentials file;
+   * the next instance waits for it, or the wipe's writes would interleave with its own on the same store and file.
+   */
+  wiping?(): Promise<void> | undefined;
 }
 
 export interface Takeover {
@@ -59,6 +64,9 @@ export async function takeOver(next: Occupant, stopMs: number): Promise<Takeover
   slots[SLOT_KEY] = next;
   if (previous === undefined || previous === next) return { mayRelease: () => false };
   const deactivation = previous.deactivation;
+  // A wipe already running goes on to its end: the new activation has moved the epoch, so none starts after this.
+  const wiping = previous.wiping?.();
+  if (wiping !== undefined) await settleWithin(wiping, stopMs);
   if (deactivation === undefined) {
     await settleWithin(previous.stop(), stopMs);
     // Also when its stop ran out of time: nothing it still runs may write after this one starts reading.

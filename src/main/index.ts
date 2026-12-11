@@ -151,6 +151,7 @@ export default class AksMain extends Main.LensExtension {
     stop: () => this.stopServing(),
     seal: () => this.seal?.(),
     deactivation: undefined,
+    wiping: () => this.wiping,
   };
 
   async onActivate(): Promise<void> {
