@@ -63,6 +63,8 @@ const SIGN_IN_AGAIN = "Sign in to Azure again in Freelens (AKS connector)";
 
 /** Thrown to a request whose admin fetch was overtaken by a reset or a sign-out; nothing was cached. */
 const RESET_DURING_FETCH = "Admin credentials were reset during the request; try again";
+/** Thrown to a request whose Entra token was fetched across a sign-out or a reset: it is not handed out. */
+const SIGNED_OUT_DURING_FETCH = "The account was signed out or reset during the request; try again";
 
 export class CredentialBroker {
   private readonly inflight = new Map<string, Promise<ExecCredentialStatus>>();
@@ -137,9 +139,12 @@ export class CredentialBroker {
     return this.blocked > 0 || this.generationOf(key) !== generation;
   }
 
+  /** A token fetched across a sign-out, a cluster refresh or a deactivation is not handed out (like an admin secret). */
   private async entra(cluster: AksCluster, accountId: string): Promise<ExecCredentialStatus> {
+    const generation = this.generationOf(cluster.key);
     try {
       const { token, expiresOn } = await this.deps.auth.getToken(AKS_SCOPE, accountId, cluster.tenantId);
+      if (this.isStale(cluster.key, generation)) throw new Error(SIGNED_OUT_DURING_FETCH);
       return { token, expirationTimestamp: expiresOn.toISOString() };
     } catch (error) {
       if (error instanceof NeedsSignInError) {
@@ -199,6 +204,8 @@ export class CredentialBroker {
     if (this.isStale(key, generation)) throw new Error(RESET_DURING_FETCH);
     const stored: AdminSecret = { ...secret, fetchedAt: this.now().toISOString() };
     await this.deps.secrets.setAdmin(key, stored);
+    // A sign-out or reset that began while the write was queued removes the stored copy, and gets no hand-out either.
+    if (this.isStale(key, generation)) throw new Error(RESET_DURING_FETCH);
     const expiry =
       stored.clientCertificateData === undefined
         ? tokenExpiry(stored, this.now())
