@@ -134,6 +134,8 @@ export function createHandlers(deps: HandlerDeps): AksHandlers {
   const interactive = async (signIn: () => Promise<AccountInfo | undefined>): Promise<void> => {
     if (signingIn) throw new Error("Sign-in already in progress");
     signingIn = true;
+    // The accounts before this sign-in: a late completion may only bring one of these back.
+    const known = new Set(controller.status().accounts.map((account) => account.accountId));
     controller.update({ signingIn: true });
     const attempt = signIn();
     let timer: NodeJS.Timeout | undefined;
@@ -147,11 +149,18 @@ export function createHandlers(deps: HandlerDeps): AksHandlers {
     try {
       const outcome = await Promise.race([attempt, timeout, cancelled]);
       if (outcome === "timeout" || outcome === "cancelled") {
-        // A browser sign-in finished after we gave up still adds the account: show it when it lands.
+        // MSAL keeps its loopback listener open after this, so anyone who learned the sign-in URL (on Linux, another OS
+        // account can read it from the browser's command line) could still finish it with their own account. A late
+        // completion therefore only brings back an account that was signed in before; a new one is signed out again.
         attempt.then(
-          (info) => {
-            if (info !== undefined) controller.showSignedIn(info);
-            return controller.refreshAfterChange().catch(() => undefined);
+          async (info): Promise<void> => {
+            if (info === undefined) return;
+            if (!known.has(info.accountId)) {
+              await handlers.signOut(info.accountId);
+              return;
+            }
+            controller.showSignedIn(info);
+            await controller.refreshAfterChange().catch(() => undefined);
           },
           () => undefined,
         );
@@ -169,7 +178,7 @@ export function createHandlers(deps: HandlerDeps): AksHandlers {
     await controller.refreshAfterChange();
   };
 
-  return {
+  const handlers: AksHandlers = {
     status: () => run(async () => controller.status()),
 
     addAccount: () => run(() => interactive(() => deps.auth.addAccount())),
@@ -259,6 +268,7 @@ export function createHandlers(deps: HandlerDeps): AksHandlers {
 
     cancelSignIn: () => run(async () => cancelSignIn?.()),
   };
+  return handlers;
 }
 
 /**

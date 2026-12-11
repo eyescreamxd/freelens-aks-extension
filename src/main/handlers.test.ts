@@ -378,23 +378,21 @@ describe("createHandlers", () => {
     await expect(handlers.addAccount()).resolves.toMatchObject({ ok: true });
   });
 
-  it("cancels a sign-in at once, frees the slot, and still shows the account if it completes later", async () => {
+  it("cancels a sign-in at once, frees the slot, and removes a new account whose sign-in completes later", async () => {
     const { handlers, deps } = setup();
     let finish!: () => void;
     deps.auth.addAccount.mockImplementationOnce(
-      () => new Promise((r) => (finish = () => r({ accountId: "a", username: "u", homeTenantId: "h" }))),
+      () => new Promise((r) => (finish = () => r({ accountId: "late", username: "x", homeTenantId: "h" }))),
     );
     const first = handlers.addAccount();
     await expect(handlers.cancelSignIn()).resolves.toEqual({ ok: true, value: undefined });
     await expect(first).resolves.toEqual({ ok: false, error: "Sign-in cancelled" });
     expect(deps.controller.update).toHaveBeenLastCalledWith({ signingIn: false });
     // The slot is free: a new sign-in starts.
-    const second = handlers.addAccount();
-    await expect(second).resolves.toEqual({ ok: true, value: undefined });
+    await expect(handlers.addAccount()).resolves.toEqual({ ok: true, value: undefined });
     finish();
-    await vi.waitFor(() =>
-      expect(deps.controller.showSignedIn).toHaveBeenCalledWith({ accountId: "a", username: "u", homeTenantId: "h" }),
-    );
+    await vi.waitFor(() => expect(deps.auth.signOut).toHaveBeenCalledWith("late"));
+    expect(deps.controller.showSignedIn).not.toHaveBeenCalledWith(expect.objectContaining({ accountId: "late" }));
   });
 
   it("cancelSignIn without a sign-in in progress does nothing", async () => {
@@ -403,12 +401,12 @@ describe("createHandlers", () => {
     expect(deps.controller.update).not.toHaveBeenCalled();
   });
 
-  it("times out a sign-in, frees the slot, and still refreshes if it completes later", async () => {
+  it("times out a sign-in, frees the slot, and removes a new account whose sign-in completes later", async () => {
     vi.useFakeTimers();
     const { handlers, deps } = setup();
     let finish!: () => void;
     deps.auth.addAccount.mockImplementationOnce(
-      () => new Promise((r) => (finish = () => r({ accountId: "a", username: "u", homeTenantId: "h" }))),
+      () => new Promise((r) => (finish = () => r({ accountId: "late", username: "x", homeTenantId: "h" }))),
     );
     const first = handlers.addAccount();
     await vi.advanceTimersByTimeAsync(1000);
@@ -416,6 +414,28 @@ describe("createHandlers", () => {
     expect(deps.controller.update).toHaveBeenLastCalledWith({ signingIn: false });
     finish();
     await vi.advanceTimersByTimeAsync(0);
+    // Another OS account could have finished it with its own account through the listener MSAL leaves open.
+    expect(deps.auth.signOut).toHaveBeenCalledWith("late");
+    expect(deps.controller.showSignedIn).not.toHaveBeenCalled();
+  });
+
+  it("keeps a known account whose sign-in completes after the timeout, and refreshes", async () => {
+    vi.useFakeTimers();
+    const { handlers, deps } = setup();
+    deps.controller.status.mockReturnValue({
+      ...STATUS,
+      accounts: [{ accountId: "a", username: "u", state: "ok", tenants: [] }],
+    });
+    let finish!: () => void;
+    deps.auth.signInTenant.mockImplementationOnce(
+      () => new Promise((r) => (finish = () => r({ accountId: "a", username: "u", homeTenantId: "h" }))),
+    );
+    const first = handlers.signInTenant("a", TENANT);
+    await vi.advanceTimersByTimeAsync(1000);
+    await expect(first).resolves.toEqual({ ok: false, error: "Sign-in timed out" });
+    finish();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(deps.auth.signOut).not.toHaveBeenCalled();
     expect(deps.controller.showSignedIn).toHaveBeenCalledWith({ accountId: "a", username: "u", homeTenantId: "h" });
     expect(deps.controller.refreshAfterChange).toHaveBeenCalledTimes(1);
   });
