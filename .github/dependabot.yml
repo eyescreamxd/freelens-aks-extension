@@ -1,0 +1,12 @@
+# Version updates of the GitHub Actions the workflows pin by commit SHA. npm dependencies are left
+# to Renovate (.renovaterc.json), which follows the versions Freelens uses.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: ci
+    labels:
+      - dependencies
