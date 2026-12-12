@@ -53,8 +53,8 @@ Signing in needs a Microsoft Entra ID account that can read AKS clusters. Unit t
 
    `make verify` runs all of them after a build.
 5. Open a pull request against `main`. Say what the change does and why; the diff shows how. CI runs
-   the unit tests on Linux and Windows, the type check, Biome, knip and Trunk. Run the tests on macOS
-   yourself when you change a POSIX-only path (the socket, file modes).
+   the unit tests on macOS, Linux and Windows, the type check, Biome, knip and Trunk, and every check
+   must pass before `main` accepts the merge.
 
 ## Commits
 
