@@ -89,7 +89,9 @@ export class CredentialBroker {
       throw new Error(`The cluster's configuration could not be fetched; refresh to try again (${info.error})`);
     }
     if (info === undefined || info.error !== undefined || Object.keys(info.endpoints).length === 0) {
-      throw new Error("No access to this cluster's configuration (listClusterUserCredential)");
+      // The recorded error names the credential calls Azure refused; without one, the config was never fetched.
+      const detail = info?.error ?? "not fetched yet";
+      throw new Error(`No access to this cluster's configuration (${detail}); ask for the Azure role, then refresh`);
     }
     const overrides = this.deps.getOverrides(clusterKey);
     const mode = selectAuthMode(cluster, overrides);

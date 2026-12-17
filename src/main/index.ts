@@ -354,6 +354,7 @@ export default class AksMain extends Main.LensExtension {
           getInfo,
           setInfo: (key, info) => store.setInfo(key, info),
           getOverrides,
+          log: (message) => Common.logger.warn(message),
         });
         const writer = new KubeconfigWriter(path.join(folder, "kubeconfigs"));
         const catalog = new AksCatalog({
