@@ -67,6 +67,7 @@ function fakeArm(d: FakeData, cred: { user?: CredFn; admin?: CredFn } = {}) {
 type Arm = ReturnType<typeof fakeArm>;
 
 function setup(arms: Record<string, Arm>, opts: { concurrency?: number; overrides?: ClusterOverrides } = {}) {
+  const log = vi.fn((_message: string) => undefined);
   const info: Record<string, ClusterInfo> = {};
   const setInfo = vi.fn((k: string, v: ClusterInfo) => {
     info[k] = v;
@@ -79,8 +80,9 @@ function setup(arms: Record<string, Arm>, opts: { concurrency?: number; override
     getInfo: (k) => info[k],
     setInfo,
     getOverrides: () => opts.overrides,
+    log,
   });
-  return { svc, info, setInfo };
+  return { svc, info, setInfo, log };
 }
 
 const T1: ArmTenant = { tenantId: G1, displayName: "Tenant 1" };
@@ -282,11 +284,14 @@ describe("DiscoveryService", () => {
     expect(text).not.toContain("token");
   });
 
-  it("records a no-access error when user and admin credentials are both forbidden", async () => {
+  it("records which credential calls were denied, with their status, and logs it by cluster name", async () => {
     const arm = one({ aadProfile: undefined }, { user: forbidden, admin: forbidden });
-    const { svc, info } = setup({ a: arm });
+    const { svc, info, log } = setup({ a: arm });
     await svc.refresh();
-    expect(Object.values(info)[0]).toEqual({ endpoints: {}, error: "no access to cluster config" });
+    const error =
+      "no access to cluster config: listClusterUserCredential denied (403), listClusterAdminCredential denied (403)";
+    expect(Object.values(info)[0]).toEqual({ endpoints: {}, error });
+    expect(log).toHaveBeenCalledWith(`[AKS-CONNECTOR]: config of cluster a: ${error}`);
   });
 
   it("records a failed credential call as an error the next refresh retries, then stores the endpoint", async () => {
@@ -325,16 +330,28 @@ describe("DiscoveryService", () => {
     const { svc, info } = setup({ a: arm });
     await svc.refresh();
     expect(arm.listAdminCredential).not.toHaveBeenCalled();
-    expect(Object.values(info)[0]).toEqual({ endpoints: {}, error: "no access to cluster config" });
+    expect(Object.values(info)[0]).toEqual({
+      endpoints: {},
+      error: "no access to cluster config: listClusterUserCredential denied (401)",
+    });
   });
 
-  it("does not ask again for a cluster whose cached config is an error", async () => {
+  it("asks again on the next refresh for a cluster that was denied, so a role granted since is picked up", async () => {
     const arm = one({ aadProfile: undefined }, { user: forbidden, admin: forbidden });
+    const { svc, info } = setup({ a: arm });
+    await svc.refresh();
+    arm.listAdminCredential.mockImplementation(async (_t: string, id: string) => kubeconfig(serverOf(id)));
+    await svc.refresh();
+    expect(arm.listAdminCredential).toHaveBeenCalledTimes(2);
+    expect(Object.values(info)[0].endpoints.public?.server).toBe(A_SERVER);
+  });
+
+  it("does not ask again for a cluster whose config is stored", async () => {
+    const arm = one();
     const { svc } = setup({ a: arm });
     await svc.refresh();
     await svc.refresh();
     expect(arm.listUserCredential).toHaveBeenCalledTimes(1);
-    expect(arm.listAdminCredential).toHaveBeenCalledTimes(1);
   });
 
   it("marks the tenant needs-sign-in when listing a subscription's clusters asks for it", async () => {
@@ -368,7 +385,7 @@ describe("DiscoveryService", () => {
     expect(Object.values(info)).toEqual(
       expect.arrayContaining([
         { endpoints: {}, error: "Cluster configuration could not be fetched", retry: true },
-        { endpoints: {}, error: "no access to cluster config" },
+        { endpoints: {}, error: "no access to cluster config: listClusterUserCredential denied (403)" },
       ]),
     );
   });
