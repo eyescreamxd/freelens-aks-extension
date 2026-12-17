@@ -146,9 +146,13 @@ describe("AzureSettingsView", () => {
     );
   });
 
-  it("explains unavailable connection details", async () => {
-    setup({}, { info: { endpoints: {}, error: "Forbidden" } });
-    expect(await screen.findByText(/Connection details are unavailable: Forbidden/)).toBeTruthy();
+  it("explains unavailable connection details with the role to ask for, and shows the cluster's events", async () => {
+    const error = "no access to cluster config: listClusterAdminCredential denied (403)";
+    setup({}, { info: { endpoints: {}, error } });
+    const banner = await screen.findByRole("alert");
+    expect(banner.textContent).toContain(error);
+    expect(banner.textContent).toContain("Azure Kubernetes Service Cluster Admin Role");
+    expect(await screen.findByText(/^Recent events of /)).toBeTruthy();
   });
 
   it("says so when the cluster is not in the discovered list", () => {

@@ -6,6 +6,8 @@ export const IPC = {
   addAccount: "aks:add-account",
   signInTenant: "aks:sign-in-tenant",
   cancelSignIn: "aks:cancel-sign-in",
+  events: "aks:events",
+  openLogFolder: "aks:open-log-folder",
   signOut: "aks:sign-out" /* (accountId) */,
   refresh: "aks:refresh",
   refreshCluster: "aks:refresh-cluster",
@@ -38,3 +40,11 @@ export interface AksStatus {
  * throw; `error` is a plain message without tokens, certificates or the nonce.
  */
 export type IpcResult<T = void> = { ok: true; value: T } | { ok: false; error: string };
+
+/** One event of the extension's diagnostics: what it did or what failed, with no secret in it. */
+export interface EventEntry {
+  /** ISO 8601. */
+  time: string;
+  level: "info" | "warn";
+  message: string;
+}

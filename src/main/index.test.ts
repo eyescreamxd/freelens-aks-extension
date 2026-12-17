@@ -315,6 +315,17 @@ describe("AksMain reinstalled while it runs", () => {
     for (const name of names) ipcHandlers.delete(name);
   }
 
+  it("records a failed request in the events that the diagnostics panel reads", async () => {
+    const ext = newExtension();
+    await activate(ext);
+    const handlerOf = (channel: string) =>
+      [...ipcHandlers.entries()].find(([name]) => name.endsWith(`:${channel}`))?.[1].handler;
+    await expect(handlerOf(IPC.addAccount)?.({})).resolves.toMatchObject({ ok: false });
+    const events = (await handlerOf(IPC.events)?.({})) as { ok: true; value: Array<{ message: string }> };
+    expect(events.value[0].message).toBe("[AKS-CONNECTOR]: add-account failed: Secure storage is unavailable");
+    await hostDeactivate(ext);
+  });
+
   it("logs a helper that was installed but failed its self-test", async () => {
     await writeFile(path.join(where.bundle, "helper.mjs"), "process.exit(3);\n");
     const warn = vi.mocked(Common.logger.warn);

@@ -1,4 +1,4 @@
-import { type AksStatus, IPC, type IpcResult } from "../common/ipc";
+import { type AksStatus, type EventEntry, IPC, type IpcResult } from "../common/ipc";
 import { isDnsHostname, isTenantId, isValidClientId, isValidConcurrency } from "../common/model";
 import { toOverrides } from "../common/store-shape";
 import { NeedsSignInError } from "./auth";
@@ -49,6 +49,13 @@ export interface HandlerDeps {
   /** Drops per-account caches, such as the account's ARM client. */
   forgetAccount: (accountId: string) => void;
   signInTimeoutMs?: number;
+  diagnostics: Diagnostics;
+}
+
+/** The recent events of the extension and the folder of the host's logs. Neither needs secure storage. */
+export interface Diagnostics {
+  events: () => EventEntry[];
+  openLogFolder: () => Promise<void>;
 }
 
 /** One function per IPC channel. Arguments come from the renderer, so each is checked. Nothing throws. */
@@ -64,6 +71,8 @@ export interface AksHandlers {
   setClientId(clientId: unknown): Promise<IpcResult>;
   setConcurrency(concurrency: unknown): Promise<IpcResult>;
   cancelSignIn(): Promise<IpcResult>;
+  events(): Promise<IpcResult<EventEntry[]>>;
+  openLogFolder(): Promise<IpcResult>;
 }
 
 /**
@@ -267,6 +276,10 @@ export function createHandlers(deps: HandlerDeps): AksHandlers {
     setConcurrency: (concurrency) => run(async () => storeConcurrency(store, concurrency)),
 
     cancelSignIn: () => run(async () => cancelSignIn?.()),
+
+    events: () => run(async () => deps.diagnostics.events()),
+
+    openLogFolder: () => run(() => deps.diagnostics.openLogFolder()),
   };
   return handlers;
 }
@@ -279,6 +292,7 @@ export function createUnavailableHandlers(
   status: () => AksStatus,
   reason: string = UNAVAILABLE,
   store?: SettingsStore,
+  diagnostics?: Diagnostics,
 ): AksHandlers {
   const refuse = async (): Promise<IpcResult<never>> => ({ ok: false, error: reason });
   /** Runs a settings write on the loaded store; without one (a failed activation) it is refused. */
@@ -305,6 +319,16 @@ export function createUnavailableHandlers(
     setClientId: setting(storeClientId),
     setConcurrency: setting(storeConcurrency),
     cancelSignIn: refuse,
+    events: async () => ({ ok: true, value: diagnostics?.events() ?? [] }),
+    openLogFolder: async () => {
+      if (diagnostics === undefined) return refuse();
+      try {
+        await diagnostics.openLogFolder();
+        return { ok: true, value: undefined };
+      } catch (error) {
+        return { ok: false, error: errorMessage(error) };
+      }
+    },
   };
 }
 
@@ -326,5 +350,7 @@ export function handlerEntries(
     [IPC.setClientId, (_event, clientId) => handlers.setClientId(clientId)],
     [IPC.setConcurrency, (_event, concurrency) => handlers.setConcurrency(concurrency)],
     [IPC.cancelSignIn, () => handlers.cancelSignIn()],
+    [IPC.events, () => handlers.events()],
+    [IPC.openLogFolder, () => handlers.openLogFolder()],
   ];
 }

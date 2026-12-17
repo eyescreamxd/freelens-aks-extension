@@ -136,6 +136,10 @@ function setup(over: { signOut?: { last: boolean } } = {}) {
     setNonce: vi.fn((_n: string) => calls.push("setNonce")),
     forgetAccount: vi.fn(),
     signInTimeoutMs: 1000,
+    diagnostics: {
+      events: () => [{ time: "2026-12-17T12:00:00.000Z", level: "warn" as const, message: "denied" }],
+      openLogFolder: vi.fn(async () => undefined),
+    },
   } satisfies HandlerDeps & { arm: unknown };
   return { handlers: createHandlers(deps), deps, calls, store };
 }
@@ -395,6 +399,16 @@ describe("createHandlers", () => {
     expect(deps.controller.showSignedIn).not.toHaveBeenCalledWith(expect.objectContaining({ accountId: "late" }));
   });
 
+  it("returns the recent events and opens the log folder", async () => {
+    const { handlers, deps } = setup();
+    await expect(handlers.events()).resolves.toEqual({
+      ok: true,
+      value: [{ time: "2026-12-17T12:00:00.000Z", level: "warn", message: "denied" }],
+    });
+    await expect(handlers.openLogFolder()).resolves.toEqual({ ok: true, value: undefined });
+    expect(deps.diagnostics.openLogFolder).toHaveBeenCalledTimes(1);
+  });
+
   it("cancelSignIn without a sign-in in progress does nothing", async () => {
     const { handlers, deps } = setup();
     await expect(handlers.cancelSignIn()).resolves.toEqual({ ok: true, value: undefined });
@@ -478,6 +492,17 @@ describe("createUnavailableHandlers", () => {
     await expect(handlers.setClientId("11111111-2222-3333-4444-555555555555")).resolves.toEqual(refused);
     await expect(handlers.setConcurrency(8)).resolves.toEqual(refused);
     await expect(handlers.cancelSignIn()).resolves.toEqual(refused);
+    // Without diagnostics there is nothing to show either.
+    await expect(handlers.events()).resolves.toEqual({ ok: true, value: [] });
+  });
+
+  it("serves the diagnostics without secure storage, where they matter most", async () => {
+    const status = { ...STATUS, storage: "unavailable" as const };
+    const openLogFolder = vi.fn(async () => undefined);
+    const events = () => [{ time: "t", level: "warn" as const, message: "Secure storage is unavailable" }];
+    const handlers = createUnavailableHandlers(() => status, undefined, undefined, { events, openLogFolder });
+    await expect(handlers.events()).resolves.toEqual({ ok: true, value: events() });
+    await expect(handlers.openLogFolder()).resolves.toEqual({ ok: true, value: undefined });
   });
 
   it("stores the settings when given the loaded store: they do not need secure storage", async () => {
@@ -510,6 +535,8 @@ describe("handlerEntries", () => {
         "setClientId",
         "setConcurrency",
         "cancelSignIn",
+        "events",
+        "openLogFolder",
       ].map((name) => [name, vi.fn(async (...args: unknown[]) => ({ name, args }))]),
     ) as unknown as AksHandlers;
     for (const [channel, handler] of handlerEntries(handlers)) bound.set(channel, handler);
@@ -587,6 +614,7 @@ describe("last sign-out against a refresh in flight", () => {
           nonce = next;
         },
         forgetAccount: vi.fn(),
+        diagnostics: { events: () => [], openLogFolder: async () => undefined },
       });
 
       await controller.refresh();
