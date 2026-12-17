@@ -79,6 +79,23 @@ server and CA again. The catalog labels each cluster with its tenant, subscripti
 region, mode (`aks-auth`), `aks-private` and power state; `aks-auth: unavailable` marks a cluster
 whose configuration the account cannot read.
 
+### Azure roles
+
+The account needs, on the cluster (or a scope above it):
+
+- **Azure Kubernetes Service Cluster User Role** for a cluster with Entra ID: it lists the cluster and
+  lets the extension read its server and CA (`listClusterUserCredential`). Access inside the cluster
+  comes from Kubernetes RBAC bindings, or, with Azure RBAC, from a role such as **Azure Kubernetes
+  Service RBAC Reader**, **Writer**, **Admin** or **Cluster Admin**.
+- **Azure Kubernetes Service Cluster Admin Role** for admin mode (local accounts), the only mode of a
+  cluster without Entra ID (`listClusterAdminCredential`).
+
+A cluster whose credential calls Azure refused shows `aks-auth: unavailable`, and connecting to it
+names the calls that were refused, for example `listClusterAdminCredential denied (403)`; the
+Freelens log has the same line with the cluster's name. A new role assignment can take several
+minutes to reach Azure Resource Manager. Every refresh asks again for such a cluster, so the role is
+picked up by the next Refresh.
+
 A private cluster, or one whose API server allows only some IP ranges, needs a network path to its
 API server (a VPN or an allowed address). Without one, connecting times out, and Freelens reports
 that the credential plugin may be waiting for an interactive login; the credential plugin is not

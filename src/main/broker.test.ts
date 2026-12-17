@@ -177,9 +177,11 @@ describe("CredentialBroker rejections", () => {
   });
 
   it("no endpoint skips ARM", async () => {
-    const s = setup({ c: { aadManaged: false }, info: { endpoints: {}, error: "forbidden" } });
+    const error = "no access to cluster config: listClusterAdminCredential denied (403)";
+    const s = setup({ c: { aadManaged: false }, info: { endpoints: {}, error } });
+    // The helper says which call Azure refused, so the role to ask for is clear.
     await expect(s.broker.resolve("k1")).rejects.toThrow(
-      "No access to this cluster's configuration (listClusterUserCredential)",
+      `No access to this cluster's configuration (${error}); ask for the Azure role, then refresh`,
     );
     expect(s.listAdminCredential).not.toHaveBeenCalled();
   });

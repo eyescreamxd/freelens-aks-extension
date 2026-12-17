@@ -48,13 +48,15 @@ export interface DiscoveryDeps {
   getInfo: (key: string) => ClusterInfo | undefined;
   setInfo: (key: string, v: ClusterInfo) => void;
   getOverrides: (key: string) => ClusterOverrides | undefined;
+  /** Says which credential call Azure refused for which cluster, so a missing role can be found from the log. */
+  log?: (message: string) => void;
 }
 
 const NO_ACCESS = "no access to cluster config";
 const UNEXPECTED_SERVER = "Cluster credential names an unexpected server";
 const SOME_SUBSCRIPTIONS_FAILED = "Some subscriptions could not be listed";
 
-const isDenied = (e: unknown): boolean => e instanceof ArmError && (e.status === 401 || e.status === 403);
+const isDenied = (e: unknown): e is ArmError => e instanceof ArmError && (e.status === 401 || e.status === 403);
 
 /** Runs `fn` over `items` with at most `limit` calls in flight. */
 async function mapLimited<T>(items: T[], limit: number, fn: (item: T) => Promise<void>): Promise<void> {
@@ -119,12 +121,11 @@ export class DiscoveryService {
     }
     const clusters = [...merged.values()];
 
+    // Every cluster without a stored server is asked again, a denied one too: a role granted since is picked up by
+    // the next refresh, without a Refresh cluster config of each cluster.
     const pending = clusters.filter((c) => {
       const info = this.deps.getInfo(c.key);
-      return (
-        info === undefined ||
-        (Object.keys(info.endpoints).length === 0 && (info.error === undefined || info.retry === true))
-      );
+      return info === undefined || Object.keys(info.endpoints).length === 0;
     });
     // One cluster's failure is recorded on that cluster and retried next refresh; the refresh itself goes on.
     await mapLimited(pending, this.deps.concurrency, (c) =>
@@ -241,11 +242,13 @@ export class DiscoveryService {
       this.deps.setInfo(c.key, { endpoints: { [kind]: endpoint } });
     };
     // Anything but a denial (a transient failure, an unreadable answer) propagates: refresh records it for a retry.
+    const denied: string[] = [];
     try {
       store(await arm.listUserCredential(c.tenantId, c.resourceId, publicFqdn));
       return;
     } catch (e) {
       if (!isDenied(e)) throw e;
+      denied.push(`listClusterUserCredential denied (${e.status})`);
     }
     if (selectAuthMode(c, overrides) === "admin") {
       try {
@@ -253,8 +256,12 @@ export class DiscoveryService {
         return;
       } catch (e) {
         if (!isDenied(e)) throw e;
+        denied.push(`listClusterAdminCredential denied (${e.status})`);
       }
     }
-    this.deps.setInfo(c.key, { endpoints: {}, error: NO_ACCESS });
+    // Names the calls Azure refused: the role to ask for follows from them.
+    const error = `${NO_ACCESS}: ${denied.join(", ")}`;
+    this.deps.log?.(`[AKS-CONNECTOR]: config of cluster ${c.name}: ${error}`);
+    this.deps.setInfo(c.key, { endpoints: {}, error });
   }
 }
