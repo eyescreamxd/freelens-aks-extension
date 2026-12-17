@@ -94,7 +94,13 @@ A cluster whose credential calls Azure refused shows `aks-auth: unavailable`, an
 names the calls that were refused, for example `listClusterAdminCredential denied (403)`; the
 Freelens log has the same line with the cluster's name. A new role assignment can take several
 minutes to reach Azure Resource Manager. Every refresh asks again for such a cluster, so the role is
-picked up by the next Refresh.
+picked up by the next Refresh. If it still is not, sign out of the account and sign in again: that
+also gets a fresh token, which Azure may need to see the new role.
+
+The cluster's Settings → Azure tab says, for such a cluster, which calls Azure refused and which role
+to ask for, and lists the cluster's recent events. Preferences → Azure AKS → Diagnostics lists the
+recent events of the extension (sign-ins, refreshes, refused calls, failed requests), with buttons to
+copy them and to open the Freelens log folder.
 
 A private cluster, or one whose API server allows only some IP ranges, needs a network path to its
 API server (a VPN or an allowed address). Without one, connecting times out, and Freelens reports

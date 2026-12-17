@@ -16,8 +16,9 @@ import { AksController, errorMessage } from "./controller";
 import { resolveCredentials } from "./credentials";
 import { DiscoveryService } from "./discovery";
 import { openEndpoint, rotateIfReassigned, sweepStaleEndpointDirs } from "./endpoint";
+import { EventLog } from "./event-log";
 import { execCommandFor } from "./exec-command";
-import { createHandlers, createUnavailableHandlers } from "./handlers";
+import { createHandlers, createUnavailableHandlers, type Diagnostics } from "./handlers";
 import { gateWrites, hostChannel, type Occupant, releaseChannel, type Takeover, takeOver } from "./handover";
 import { HelperServer, prepareEndpointDir } from "./helper-server";
 import { createMsalNetworkClient, hostFetch } from "./http";
@@ -57,6 +58,18 @@ const NOT_WIPED = "some of its data could not be removed";
 /** How long deactivation waits for activation and background work (refresh, catalog, secret writes) to settle. */
 const DRAIN_MS = 8_000;
 
+/** The recent events of the extension for the diagnostics panel; every line also goes to the host's log. */
+const events = new EventLog(Common.logger);
+
+/** The diagnostics the renderer reads: the recent events, and the folder of the host's logs, opened in the file manager. */
+const diagnostics: Diagnostics = {
+  events: () => events.entries(),
+  openLogFolder: async () => {
+    const failure = await shell.openPath(app.getPath("logs"));
+    if (failure !== "") throw new Error(`Could not open the log folder: ${failure}`);
+  },
+};
+
 /** The helper bundle: `.mjs`, so Node runs it as ESM without relying on module syntax detection. */
 const HELPER_FILE = "helper.mjs";
 
@@ -65,6 +78,9 @@ const CLAIM_MS = DRAIN_MS + 7_000;
 const CLAIM_STEP_MS = 250;
 
 const STOPPING = "The AKS connector is stopping";
+
+const isFailure = (value: unknown): value is { ok: false; error: string } =>
+  typeof value === "object" && value !== null && "ok" in value && value.ok === false && "error" in value;
 
 /** The secret store's writers, sealed like the store's. */
 const SECRET_WRITERS = ["writeMsalCache", "setAdmin", "deleteAdmin", "rotateNonce", "clearAll"] as const;
@@ -117,13 +133,13 @@ async function prepareHelper(
     if (await selfTestCommand(execCommand, helperPath)) return "ok";
     // A command that could not be found is logged where it is built; a command that ran and failed is logged here.
     if ("command" in execCommand) {
-      Common.logger.warn(
+      events.warn(
         `[AKS-CONNECTOR]: the exec helper failed its self-test with ${execCommand.command} (ELECTRON_RUN_AS_NODE)`,
       );
     }
     return "failed";
   } catch (error) {
-    Common.logger.warn(`[AKS-CONNECTOR]: installing the exec helper failed: ${errorMessage(error)}`);
+    events.warn(`[AKS-CONNECTOR]: installing the exec helper failed: ${errorMessage(error)}`);
     return "failed";
   }
 }
@@ -159,7 +175,7 @@ export default class AksMain extends Main.LensExtension {
     // deleting that build: the module is still in memory, its files are gone. The new build activates right after.
     if (this.managedDir() !== undefined && !(await installPresence(bundleDir())())) {
       this.superseded = true;
-      Common.logger.info(`${LOG}: not starting a build that was replaced on disk; the new build starts instead`);
+      events.info(`${LOG}: not starting a build that was replaced on disk; the new build starts instead`);
       return;
     }
     this.superseded = false;
@@ -191,9 +207,18 @@ export default class AksMain extends Main.LensExtension {
     class AksIpc extends Main.Ipc {}
     const ipc = AksIpc.createInstance(this);
     // An instance that stopped answers nothing more, even before the host removes its handlers.
+    // A request that failed goes to the events as well, so the diagnostics panel shows why a sign-in or a refresh did
+    // not work; the error is a plain message without tokens, certificates or the nonce (IpcResult).
+    const logged = async (channel: string, answer: Promise<unknown>): Promise<unknown> => {
+      const result = await answer;
+      if (isFailure(result) && channel !== IPC.status && channel !== IPC.events) {
+        events.warn(`[AKS-CONNECTOR]: ${channel.replace(/^aks:/, "")} failed: ${result.error}`);
+      }
+      return result;
+    };
     const handle = (channel: string, handler: (event: unknown, ...args: unknown[]) => Promise<unknown>): void =>
       ipc.handle(channel, (event: unknown, ...args: unknown[]) =>
-        alive() ? handler(event, ...args) : Promise.resolve({ ok: false, error: STOPPING }),
+        alive() ? logged(channel, handler(event, ...args)) : Promise.resolve({ ok: false, error: STOPPING }),
       );
     let source: AksStatus["storageSource"];
     let namingWarned = false;
@@ -205,7 +230,7 @@ export default class AksMain extends Main.LensExtension {
       {
         handle,
         broadcast: (status) => ipc.broadcast(IPC.statusChanged, status),
-        log: (message) => Common.logger.warn(message),
+        log: (message) => events.warn(message),
         source: () => source,
         isActive: alive,
         claim: {
@@ -216,9 +241,7 @@ export default class AksMain extends Main.LensExtension {
             if (releaseChannel(hostChannel(this.id, channel), ipcMain)) return true;
             if (!namingWarned) {
               namingWarned = true;
-              Common.logger.warn(
-                `${LOG}: cannot release the IPC channel ${channel}: the host's channel naming changed`,
-              );
+              events.warn(`${LOG}: cannot release the IPC channel ${channel}: the host's channel naming changed`);
             }
             return false;
           },
@@ -228,7 +251,7 @@ export default class AksMain extends Main.LensExtension {
         const folder = await this.getExtensionFileFolder();
         this.folder = folder;
         // Before the store and the accounts load: data an uninstall left (unseen by a running instance) goes first.
-        const log = (message: string): void => Common.logger.warn(message);
+        const log = (message: string): void => events.warn(message);
         await checkReinstall({
           markerFile: path.join(folder, INSTALL_MARKER),
           managedDir: this.managedDir(),
@@ -242,7 +265,7 @@ export default class AksMain extends Main.LensExtension {
               log,
             });
             const line = reinstallMessage(outcome);
-            if (line) Common.logger[line.level](line.message);
+            if (line) events[line.level](line.message);
             return outcome;
           },
           log,
@@ -306,7 +329,7 @@ export default class AksMain extends Main.LensExtension {
             refreshing: false,
             signingIn: false,
           };
-          await bind(createUnavailableHandlers(() => status, undefined, store));
+          await bind(createUnavailableHandlers(() => status, undefined, store, diagnostics));
           // A stopped activation copies no helper and reports nothing: the next instance owns both.
           if (!alive()) return;
           status.helper = await prepareHelper(helperPath, execCommand);
@@ -354,7 +377,7 @@ export default class AksMain extends Main.LensExtension {
           getInfo,
           setInfo: (key, info) => store.setInfo(key, info),
           getOverrides,
-          log: (message) => Common.logger.warn(message),
+          log: (message) => events.warn(message),
         });
         const writer = new KubeconfigWriter(path.join(folder, "kubeconfigs"));
         const catalog = new AksCatalog({
@@ -404,6 +427,7 @@ export default class AksMain extends Main.LensExtension {
               nonce = next;
             },
             forgetAccount: (accountId) => armClients.delete(accountId),
+            diagnostics,
           }),
         );
         this.services = { controller, broker, catalog, secrets };
@@ -452,7 +476,7 @@ export default class AksMain extends Main.LensExtension {
           const secured = await rotateIfReassigned(opened, nonce, () => liveSecrets.rotateNonce());
           if ("error" in secured) {
             // Fails closed: no server, no endpoint; the catalog apply fails as for any endpoint that did not start.
-            Common.logger.warn(`[AKS-CONNECTOR]: ${secured.error}`);
+            events.warn(`[AKS-CONNECTOR]: ${secured.error}`);
             controller.update({ endpoint: "failed", error: secured.error });
           } else {
             this.server = secured.server;
@@ -465,7 +489,7 @@ export default class AksMain extends Main.LensExtension {
             }
           }
         } catch (error) {
-          Common.logger.warn(`[AKS-CONNECTOR]: the credential endpoint did not start: ${errorMessage(error)}`);
+          events.warn(`[AKS-CONNECTOR]: the credential endpoint did not start: ${errorMessage(error)}`);
           controller.update({ endpoint: "failed", error: "Credential endpoint did not start" });
         }
         // The catalog apply below rewrites every kubeconfig with the current endpoint and nonce.
@@ -480,7 +504,7 @@ export default class AksMain extends Main.LensExtension {
         if ("error" in execCommand) {
           // No kubeconfig may name a command in the temporary folder: remove those an earlier run wrote. Every apply
           // fails with the same error, which the status shows, so no cluster is published.
-          Common.logger.warn(`[AKS-CONNECTOR]: ${execCommand.error}`);
+          events.warn(`[AKS-CONNECTOR]: ${execCommand.error}`);
           for (const { tenantId, clusterKey } of await writer.listKeys().catch(() => [])) {
             await writer.remove(tenantId, clusterKey).catch(() => undefined);
           }
@@ -535,7 +559,7 @@ export default class AksMain extends Main.LensExtension {
           return taken;
         },
         deadlineMs: DRAIN_MS,
-        log: (message) => Common.logger.warn(message),
+        log: (message) => events.warn(message),
       });
     } finally {
       // What still runs after the drain (a browser sign-in completing late, say) writes nothing any more.
@@ -560,11 +584,11 @@ export default class AksMain extends Main.LensExtension {
       secrets: this.secrets,
       storeFile: this.storeFile(),
       current,
-      log: (message) => Common.logger.warn(message),
+      log: (message) => events.warn(message),
     }).then((outcome) => {
-      if (outcome === "done") Common.logger.info(`${LOG}: the extension was uninstalled; ${WIPED}`);
-      else if (outcome === "failed") Common.logger.warn(`${LOG}: the extension was uninstalled; ${NOT_WIPED}`);
-      else Common.logger.info(`${LOG}: uninstall cleanup stopped: the extension was installed again`);
+      if (outcome === "done") events.info(`${LOG}: the extension was uninstalled; ${WIPED}`);
+      else if (outcome === "failed") events.warn(`${LOG}: the extension was uninstalled; ${NOT_WIPED}`);
+      else events.info(`${LOG}: uninstall cleanup stopped: the extension was installed again`);
     });
     return this.wiping;
   }

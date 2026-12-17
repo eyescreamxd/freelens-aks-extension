@@ -5,6 +5,7 @@ import { AzureSettingsView } from "./azure-settings";
 import { catalogColumns } from "./catalog-columns";
 import { type AksClient, createClient } from "./client";
 import { registerContextMenu } from "./context-menu";
+import { EventsPanel } from "./diagnostics";
 import { ErrorBoundary } from "./error-boundary";
 import { isRootFrame } from "./frame";
 import { createProblemNotifier, createSignInNotifier } from "./notify";
@@ -68,6 +69,24 @@ export default class AksRenderer extends Renderer.LensExtension {
           Input: () => (
             <ErrorBoundary title="Parallel credential calls">
               <ConcurrencyPreference client={client} store={store} />
+            </ErrorBoundary>
+          ),
+        },
+      },
+      {
+        title: "Diagnostics",
+        id: "azure-aks-diagnostics",
+        showInPreferencesTab: "azure-aks",
+        components: {
+          Hint: () => (
+            <span>
+              What the extension did and what failed, newest first: sign-ins, refreshes and the credential calls that
+              Azure refused. The Freelens logs in the log folder hold the same lines.
+            </span>
+          ),
+          Input: () => (
+            <ErrorBoundary title="Diagnostics">
+              <EventsPanel client={client} />
             </ErrorBoundary>
           ),
         },

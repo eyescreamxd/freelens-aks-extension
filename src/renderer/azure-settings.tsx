@@ -13,6 +13,7 @@ import {
   selectAuthMode,
   selectServerKind,
 } from "../common/model";
+import { AccessBanner, EventsPanel } from "./diagnostics";
 import { useCall, useStatus } from "./hooks";
 import { errorStyle, mutedStyle, rowStyle, warningStyle } from "./ui";
 
@@ -145,11 +146,10 @@ export const AzureSettingsView = observer(function AzureSettingsView({
         </p>
       )}
       {unavailable && (
-        <p style={warningStyle}>
-          Connection details are unavailable{info?.error !== undefined ? `: ${info.error}` : ""}. Without them the
-          cluster uses the Azure address and no CA, so it may not connect. Check your access to the cluster, then use
-          Refresh cluster config.
-        </p>
+        <div style={{ display: "flex", flexDirection: "column", gap: 12, margin: "12px 0" }}>
+          <AccessBanner error={info?.error} />
+          <EventsPanel client={client} filter={cluster.name} />
+        </div>
       )}
       {error !== undefined && <p style={errorStyle}>{error}</p>}
 
