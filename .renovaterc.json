@@ -7,7 +7,8 @@
     "internalChecksFilter: hold updates that do not yet satisfy minimumReleaseAge instead of raising a pending PR, which would run CI and fail pnpm's minimumReleaseAge policy.",
     "ignoreDeps: ubuntu must be the oldest possible version, for binary compatibility with older operating systems.",
     "gitIgnoredAuthors: biome-migrate.yaml commits the migrated biome.jsonc and the reformatted files to a Renovate branch as github-actions[bot]; without this, Renovate takes that commit for a manual edit, marks the pull request as edited and stops updating it.",
-    "customDatasources and the packageRules that use them: the libraries and tools that Freelens also has take the version Freelens has on main, not the newest release. See the packageRules for which ones. The custom datasources return one release, the version Freelens has, so those rules replace the current value rather than bump it: bump looks for the current version among the releases and skips a dependency with no lock file that it cannot find there."
+    "customDatasources and the packageRules that use them: the libraries and tools that Freelens also has take the version Freelens has on main, not the newest release. See the packageRules for which ones. The custom datasources return one release, the version Freelens has, so those rules replace the current value rather than bump it: bump looks for the current version among the releases and skips a dependency with no lock file that it cannot find there.",
+    "Guardrails: nothing automerges; every update waits for an approval in review (ruleset of main). Updates wait 3 days after their release (minimumReleaseAge), which keeps out most versions that are pulled after a compromise; security fixes and @freelensapp/extensions are exempt. GitHub Actions are left to Dependabot (.github/dependabot.yml), so the two bots do not open the same pull request."
   ],
   "extends": ["config:recommended", ":semanticCommitsDisabled"],
   "prHourlyLimit": 20,
@@ -33,7 +34,7 @@
     ],
     "enabled": true,
     "schedule": ["at any time"],
-    "automerge": true
+    "automerge": false
   },
   "packageRules": [
     {
@@ -50,7 +51,7 @@
     {
       "description": "Delay npm updates until they satisfy pnpm's minimumReleaseAge policy (1 day by default since pnpm v11). Only npm packages land in pnpm-lock.yaml, so this is scoped to the npm datasource and leaves the other datasources untouched.",
       "matchDatasources": ["npm"],
-      "minimumReleaseAge": "25 hours"
+      "minimumReleaseAge": "3 days"
     },
     {
       "description": "No delay for @freelensapp/extensions, which pnpm-workspace.yaml excludes from minimumReleaseAge.",
@@ -68,7 +69,7 @@
       "matchPackageNames": ["!@freelensapp/**", "!@azure/msal-node", "!yaml"],
       "overrideDatasource": "custom.freelens-catalog",
       "rangeStrategy": "replace",
-      "minimumReleaseAge": "0 days",
+      "minimumReleaseAge": "3 days",
       "groupName": "Freelens dependencies"
     },
     {
@@ -79,7 +80,7 @@
       "matchPackageNames": ["!shx"],
       "overrideDatasource": "custom.freelens-dlx",
       "rangeStrategy": "replace",
-      "minimumReleaseAge": "0 days",
+      "minimumReleaseAge": "3 days",
       "groupName": "Freelens dependencies"
     },
     {
@@ -89,7 +90,7 @@
       "overridePackageName": "{{depName}}",
       "extractVersion": "^v?(?<version>.+)$",
       "rangeStrategy": "replace",
-      "minimumReleaseAge": "0 days",
+      "minimumReleaseAge": "3 days",
       "groupName": "Freelens dependencies"
     },
     {
@@ -100,7 +101,7 @@
       "overrideDatasource": "custom.freelens-mise",
       "overridePackageName": "{{depName}}",
       "rangeStrategy": "replace",
-      "minimumReleaseAge": "0 days",
+      "minimumReleaseAge": "3 days",
       "groupName": "Freelens dependencies"
     },
     {
@@ -134,6 +135,11 @@
       "description": "Non-major updates only.",
       "matchDepNames": ["npm"],
       "matchUpdateTypes": ["major"],
+      "enabled": false
+    },
+    {
+      "description": "GitHub Actions are updated by Dependabot, with a cooldown.",
+      "matchManagers": ["github-actions"],
       "enabled": false
     }
   ],

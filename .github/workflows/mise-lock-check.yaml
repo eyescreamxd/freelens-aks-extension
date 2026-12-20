@@ -4,7 +4,9 @@ on:
   pull_request:
     branches:
       - "**"
+    # This file too: an update of the pinned mise-action is then run before it merges.
     paths:
+      - .github/workflows/mise-lock-check.yaml
       - .nvmrc
       - mise.lock
       - mise.toml
