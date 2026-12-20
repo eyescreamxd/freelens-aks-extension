@@ -76,6 +76,23 @@ Take extra care, and say so in the pull request, when a change touches:
 
 No token, certificate, key or nonce may reach a log line, an error message or a file in clear text.
 
+## Dependency updates
+
+Renovate proposes npm and toolchain updates, and Dependabot proposes updates of the GitHub Actions and
+security fixes. Nothing merges on its own: every such pull request needs a maintainer's approval, and
+an update waits 3 days (actions: 7) after its release before it is proposed, except a security fix.
+This extension holds cluster credentials, so read each one before you approve it:
+
+1. **The source is the real one.** For an action, the new SHA is the commit of the tag it names:
+   `gh api repos/<owner>/<action>/git/ref/tags/<tag>`. For an npm package, the `integrity` in
+   `pnpm-lock.yaml` equals `npm view <package>@<version> dist.integrity`.
+2. **What changed.** Read the release notes for breaking changes. A change of a runtime dependency
+   (`dependencies`: it is bundled into `dist/`) gets a closer look than a development tool.
+3. **The checks ran the code.** A workflow that a path filter skipped proves nothing about it: the
+   `mise-action` pin, for example, is run only by `mise-lock-check.yaml`.
+4. **A version that is days old, not hours.** A release published minutes ago, a new maintainer, or a
+   package that lost its provenance is a reason to wait.
+
 ## Releases
 
 The maintainers release. A release is a commit on `main` that sets the version in `package.json`, and
