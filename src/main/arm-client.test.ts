@@ -295,7 +295,7 @@ describe("toAksCluster", () => {
           powerState: { code: "Running" },
           aadProfile: { managed: true, enableAzureRBAC: true },
           disableLocalAccounts: true,
-          apiServerAccessProfile: { enablePrivateCluster: true },
+          apiServerAccessProfile: { enablePrivateCluster: true, authorizedIpRanges: ["203.0.113.7/32"] },
           fqdn: "pub.example",
           privateFQDN: "priv.example",
         },
@@ -320,10 +320,36 @@ describe("toAksCluster", () => {
       azureRbac: true,
       localAccountsDisabled: true,
       privateCluster: true,
+      ipRestricted: true,
       fqdn: "pub.example",
       privateFqdn: "priv.example",
       accountIds: ["acc1"],
     });
+  });
+
+  it("keeps only whether IP ranges restrict the API server, never the ranges", () => {
+    const c = toAksCluster(
+      t,
+      s,
+      {
+        id,
+        name: "c1",
+        location: "x",
+        properties: { apiServerAccessProfile: { authorizedIpRanges: ["198.51.100.0/24"] } },
+      },
+      "k",
+      "a",
+    );
+    expect(c.ipRestricted).toBe(true);
+    expect(JSON.stringify(c)).not.toContain("198.51.100");
+    const open = toAksCluster(
+      t,
+      s,
+      { id, name: "c1", location: "x", properties: { apiServerAccessProfile: { authorizedIpRanges: [] } } },
+      "k",
+      "a",
+    );
+    expect(open.ipRestricted).toBe(false);
   });
 
   it("handles missing aadProfile and unknown power state", () => {
@@ -339,6 +365,7 @@ describe("toAksCluster", () => {
     expect(c.powerState).toBe("Unknown");
     expect(c.localAccountsDisabled).toBe(false);
     expect(c.privateCluster).toBe(false);
+    expect(c.ipRestricted).toBe(false);
   });
 
   it("gives missing display names an empty string and drops an fqdn that is not a host name", () => {

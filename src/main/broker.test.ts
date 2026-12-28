@@ -86,6 +86,8 @@ function setup(
     beforeGet?: () => Promise<void>;
     /** Awaited inside every cache write, after the secret is stored, to interleave a reset with it. */
     afterSet?: () => Promise<void>;
+    /** Whether the API server answers; omitted, no check runs. */
+    reachable?: boolean;
     needsSignIn?: boolean;
   } = {},
 ) {
@@ -96,6 +98,8 @@ function setup(
   const listAdminCredential = vi.fn(async () => kubeconfigB64());
   const armFor = vi.fn((_: string) => ({ listAdminCredential }));
   const onNeedsSignIn = vi.fn();
+  const checkReachable = vi.fn(async (_server: string) => opts.reachable ?? true);
+  const log = vi.fn((_message: string) => undefined);
   const c = cluster(opts.c);
   const broker = new CredentialBroker({
     auth: { getToken },
@@ -118,9 +122,51 @@ function setup(
     onNeedsSignIn,
     needsSignIn,
     now: () => opts.now ?? new Date("2026-11-17T00:00:00Z"),
+    checkReachable: opts.reachable === undefined ? undefined : checkReachable,
+    log,
   });
-  return { broker, store, getToken, listAdminCredential, armFor, onNeedsSignIn, needsSignIn, getAdminCalls };
+  return {
+    broker,
+    store,
+    getToken,
+    listAdminCredential,
+    armFor,
+    onNeedsSignIn,
+    needsSignIn,
+    getAdminCalls,
+    checkReachable,
+    log,
+  };
 }
+
+describe("CredentialBroker reachability", () => {
+  it("hands out no credential when the API server does not answer, and says the cluster allows only some IPs", async () => {
+    const s = setup({ c: { ipRestricted: true }, reachable: false });
+    const failure = s.broker.resolve("k1");
+    await expect(failure).rejects.toThrow(
+      "does not answer from this network. The cluster allows only some IP addresses, and this machine's public address is not one of them",
+    );
+    await expect(failure).rejects.not.toThrow(/\d+\.\d+\.\d+\.\d+/);
+    expect(s.getToken).not.toHaveBeenCalled();
+    expect(s.checkReachable).toHaveBeenCalledWith(okInfo.endpoints.public?.server);
+    expect(s.log).toHaveBeenCalledWith(expect.stringContaining("does not answer from this network"));
+  });
+
+  it("says a private cluster needs a network path to its virtual network", async () => {
+    const s = setup({ c: { privateCluster: true }, reachable: false });
+    await expect(s.broker.resolve("k1")).rejects.toThrow("private");
+  });
+
+  it("names a plain network failure for a cluster with no restriction", async () => {
+    const s = setup({ reachable: false });
+    await expect(s.broker.resolve("k1")).rejects.toThrow("Check this machine's network connection");
+  });
+
+  it("hands out the credential when the API server answers", async () => {
+    const s = setup({ c: { ipRestricted: true }, reachable: true });
+    await expect(s.broker.resolve("k1")).resolves.toMatchObject({ token: "entra-tok" });
+  });
+});
 
 describe("CredentialBroker entra", () => {
   it("hands out no token that a sign-out overtook while it was fetched", async () => {

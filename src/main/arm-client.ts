@@ -238,6 +238,8 @@ function str(v: unknown): string | undefined {
   return typeof v === "string" && v !== "" ? v : undefined;
 }
 
+const hasEntries = (value: unknown): boolean => Array.isArray(value) && value.length > 0;
+
 export function toAksCluster(
   t: ArmTenant,
   s: ArmSubscription,
@@ -267,6 +269,8 @@ export function toAksCluster(
     azureRbac: aad?.enableAzureRBAC === true,
     localAccountsDisabled: p.disableLocalAccounts === true,
     privateCluster: asRecord(p.apiServerAccessProfile)?.enablePrivateCluster === true,
+    // Only whether ranges are set: which addresses they allow is the owner's network detail, not shown anywhere.
+    ipRestricted: hasEntries(asRecord(p.apiServerAccessProfile)?.authorizedIpRanges),
     // Servers are built from these: anything but a DNS host name is dropped here, as on load.
     fqdn: isDnsHostname(p.fqdn) ? p.fqdn : undefined,
     privateFqdn: isDnsHostname(p.privateFQDN) ? p.privateFQDN : undefined,

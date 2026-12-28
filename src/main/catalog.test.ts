@@ -94,6 +94,7 @@ describe("AksCatalog", () => {
       "azure-region": "westeurope",
       "aks-auth": "entra",
       "aks-private": "false",
+      "aks-ip-restricted": "false",
       "aks-power-state": "Running",
     });
     expect(catalog.entities[1].metadata.labels["aks-auth"]).toBe("entra-azure-rbac");

@@ -76,8 +76,8 @@ A cluster is connected in one of two modes, chosen from its metadata:
 The cluster's Settings → Azure tab switches the mode, the public or private API server and the
 account that connects, when the cluster offers a choice. Refresh cluster config fetches the
 server and CA again. The catalog labels each cluster with its tenant, subscription, resource group,
-region, mode (`aks-auth`), `aks-private` and power state; `aks-auth: unavailable` marks a cluster
-whose configuration the account cannot read.
+region, mode (`aks-auth`), `aks-private`, `aks-ip-restricted` and power state; `aks-auth: unavailable`
+marks a cluster whose configuration the account cannot read.
 
 ### Azure roles
 
@@ -103,9 +103,12 @@ recent events of the extension (sign-ins, refreshes, refused calls, failed reque
 copy them and to open the Freelens log folder.
 
 A private cluster, or one whose API server allows only some IP ranges, needs a network path to its
-API server (a VPN or an allowed address). Without one, connecting times out, and Freelens reports
-that the credential plugin may be waiting for an interactive login; the credential plugin is not
-the cause.
+API server (a VPN or an allowed address). Before it hands out a credential, the extension checks for
+a few seconds that the API server answers from this machine; when it does not, connecting fails
+with the reason, for example that the cluster allows only some IP addresses and this machine's is
+not one of them. The addresses a cluster allows are never shown or stored, only whether it has
+such a list (`aks-ip-restricted` label). Behind an HTTPS proxy the check is skipped, since kubectl
+reaches the server through the proxy.
 
 ## Where the files are
 

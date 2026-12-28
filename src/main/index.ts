@@ -24,6 +24,7 @@ import { HelperServer, prepareEndpointDir } from "./helper-server";
 import { createMsalNetworkClient, hostFetch } from "./http";
 import { bundleDir } from "./install-paths";
 import { KubeconfigWriter } from "./kubeconfig";
+import { createReachabilityCheck } from "./reachability";
 import { SecretStore } from "./secret-store";
 import { installHelper, removeObsoleteHelpers, selfTestCommand } from "./self-test";
 import {
@@ -413,6 +414,8 @@ export default class AksMain extends Main.LensExtension {
           getInfo,
           onNeedsSignIn: (accountId, tenantId) => controller.markNeedsSignIn(accountId, tenantId),
           needsSignIn: (accountId, tenantId) => controller.needsSignIn(accountId, tenantId),
+          checkReachable: createReachabilityCheck({ env: process.env }),
+          log: (message) => events.warn(message),
         });
         await bind(
           createHandlers({

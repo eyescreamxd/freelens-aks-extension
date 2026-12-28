@@ -114,6 +114,7 @@ export class AksCatalog {
       "azure-region": c.location,
       "aks-auth": unavailable ? "unavailable" : authLabel(c, o),
       "aks-private": String(c.privateCluster),
+      "aks-ip-restricted": String(c.ipRestricted === true),
       "aks-power-state": c.powerState,
     };
   }
