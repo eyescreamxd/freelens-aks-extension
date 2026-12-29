@@ -295,7 +295,7 @@ describe("toAksCluster", () => {
           powerState: { code: "Running" },
           aadProfile: { managed: true, enableAzureRBAC: true },
           disableLocalAccounts: true,
-          apiServerAccessProfile: { enablePrivateCluster: true, authorizedIpRanges: ["203.0.113.7/32"] },
+          apiServerAccessProfile: { enablePrivateCluster: true, authorizedIPRanges: ["203.0.113.7/32"] },
           fqdn: "pub.example",
           privateFQDN: "priv.example",
         },
@@ -328,6 +328,7 @@ describe("toAksCluster", () => {
   });
 
   it("keeps only whether IP ranges restrict the API server, never the ranges", () => {
+    // ARM spells the field authorizedIPRanges; az CLI prints it as authorizedIpRanges.
     const c = toAksCluster(
       t,
       s,
@@ -335,7 +336,7 @@ describe("toAksCluster", () => {
         id,
         name: "c1",
         location: "x",
-        properties: { apiServerAccessProfile: { authorizedIpRanges: ["198.51.100.0/24"] } },
+        properties: { apiServerAccessProfile: { authorizedIPRanges: ["198.51.100.0/24"] } },
       },
       "k",
       "a",
@@ -345,7 +346,7 @@ describe("toAksCluster", () => {
     const open = toAksCluster(
       t,
       s,
-      { id, name: "c1", location: "x", properties: { apiServerAccessProfile: { authorizedIpRanges: [] } } },
+      { id, name: "c1", location: "x", properties: { apiServerAccessProfile: { authorizedIPRanges: [] } } },
       "k",
       "a",
     );

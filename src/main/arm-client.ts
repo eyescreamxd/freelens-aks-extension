@@ -270,7 +270,8 @@ export function toAksCluster(
     localAccountsDisabled: p.disableLocalAccounts === true,
     privateCluster: asRecord(p.apiServerAccessProfile)?.enablePrivateCluster === true,
     // Only whether ranges are set: which addresses they allow is the owner's network detail, not shown anywhere.
-    ipRestricted: hasEntries(asRecord(p.apiServerAccessProfile)?.authorizedIpRanges),
+    // ARM spells it authorizedIPRanges (az CLI prints authorizedIpRanges, which ARM does not send).
+    ipRestricted: hasEntries(asRecord(p.apiServerAccessProfile)?.authorizedIPRanges),
     // Servers are built from these: anything but a DNS host name is dropped here, as on load.
     fqdn: isDnsHostname(p.fqdn) ? p.fqdn : undefined,
     privateFqdn: isDnsHostname(p.privateFQDN) ? p.privateFQDN : undefined,
