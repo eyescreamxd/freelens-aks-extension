@@ -136,6 +136,9 @@ export const AzureSettingsView = observer(function AzureSettingsView({
           <Fact name="Kubernetes version">{cluster.kubernetesVersion}</Fact>
           <Fact name="Power state">{cluster.powerState}</Fact>
           <Fact name="Private cluster">{cluster.privateCluster ? "Yes" : "No"}</Fact>
+          <Fact name="API server reachable from">
+            {cluster.ipRestricted === true ? "Allowed IP addresses only" : "Any address"}
+          </Fact>
           <Fact name="Sign-in">{authLabel(cluster, overrides)}</Fact>
         </tbody>
       </table>

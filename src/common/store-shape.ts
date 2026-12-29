@@ -44,6 +44,7 @@ function isCluster(key: string, c: unknown): c is Record<string, unknown> {
     STRICT_STRINGS.every((f) => isString(c[f])) &&
     BOOLEANS.every((f) => isBoolean(c[f])) &&
     POWER_STATES.includes(c.powerState as AksCluster["powerState"]) &&
+    (c.ipRestricted === undefined || isBoolean(c.ipRestricted)) &&
     (c.fqdn === undefined || isDnsHostname(c.fqdn)) &&
     (c.privateFqdn === undefined || isDnsHostname(c.privateFqdn)) &&
     Array.isArray(c.accountIds) &&

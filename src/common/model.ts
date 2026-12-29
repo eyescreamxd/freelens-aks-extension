@@ -68,6 +68,11 @@ export interface AksCluster {
   azureRbac: boolean;
   localAccountsDisabled: boolean;
   privateCluster: boolean;
+  /**
+   * Whether the public API server accepts only some IP addresses (authorized IP ranges). The ranges themselves are not
+   * kept. Undefined in a store written before this field.
+   */
+  ipRestricted?: boolean;
   fqdn?: string;
   privateFqdn?: string;
   /** homeAccountId of accounts that see the cluster, in sign-in order. */

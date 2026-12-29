@@ -23,6 +23,13 @@ export interface CredentialBrokerDeps {
   onNeedsSignIn: (accountId: string, tenantId?: string) => void;
   /** True while discovery says the account, or its access to the tenant, needs a new sign-in. */
   needsSignIn: (accountId: string, tenantId: string) => boolean;
+  /**
+   * Whether the API server accepts a connection from this machine, checked before a credential is handed out, so a
+   * cluster that the network cannot reach fails with its reason instead of the host's 30 s timeout. Omitted: no check.
+   */
+  checkReachable?: (server: string) => Promise<boolean>;
+  /** Writes a line to the extension's events. */
+  log?: (message: string) => void;
   now?: () => Date;
 }
 
@@ -61,6 +68,22 @@ function toStatus(secret: AdminSecret, expiry: Date | undefined): ExecCredential
 
 const SIGN_IN_AGAIN = "Sign in to Azure again in Freelens (AKS connector)";
 
+/**
+ * Why the API server does not answer, from what the cluster's settings say. It never names the addresses a cluster
+ * allows: those are the owner's network detail.
+ */
+function unreachableMessage(c: AksCluster, server: string): string {
+  const host = URL.canParse(server) ? new URL(server).hostname : server;
+  const lead = `The cluster's API server (${host}) does not answer from this network.`;
+  if (c.ipRestricted === true) {
+    return `${lead} The cluster allows only some IP addresses, and this machine's public address is not one of them: ask an owner of the cluster to allow it, or connect through a network that is allowed.`;
+  }
+  if (c.privateCluster) {
+    return `${lead} The cluster is private: connect to its virtual network first, for example over a VPN.`;
+  }
+  return `${lead} Check this machine's network connection and firewall.`;
+}
+
 /** Thrown to a request whose admin fetch was overtaken by a reset or a sign-out; nothing was cached. */
 const RESET_DURING_FETCH = "Admin credentials were reset during the request; try again";
 /** Thrown to a request whose Entra token was fetched across a sign-out or a reset: it is not handed out. */
@@ -98,8 +121,26 @@ export class CredentialBroker {
     if (mode === undefined) throw new Error("Cluster cannot be connected: no supported sign-in mode");
     const accountId = selectAccount(cluster, overrides);
     if (accountId === undefined) throw new Error("No signed-in Azure account can reach this cluster");
+    // Awaited only when a check is set: without one, the order of the steps below stays as it was.
+    if (this.deps.checkReachable !== undefined) await this.requireReachable(cluster, overrides, info);
     if (mode === "entra") return this.entra(cluster, accountId);
     return this.admin(clusterKey, cluster, overrides, accountId);
+  }
+
+  /** Throws, with the reason, when the API server that the kubeconfig names does not answer from this machine. */
+  private async requireReachable(
+    cluster: AksCluster,
+    overrides: ClusterOverrides | undefined,
+    info: ClusterInfo,
+  ): Promise<void> {
+    const check = this.deps.checkReachable;
+    const server =
+      info.endpoints[selectServerKind(cluster, overrides) ?? "public"]?.server ??
+      Object.values(info.endpoints)[0]?.server;
+    if (check === undefined || server === undefined || (await check(server))) return;
+    const message = unreachableMessage(cluster, server);
+    this.deps.log?.(`[AKS-CONNECTOR]: connect to cluster ${cluster.name}: ${message}`);
+    throw new Error(message);
   }
 
   /** Drops the cached admin secret; a fetch in flight for this cluster neither caches nor answers. */
